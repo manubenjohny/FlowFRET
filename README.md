@@ -114,3 +114,8 @@ In the Windows download the command-line program is `flowfret-cli.exe`.
 - [Adapting FlowFRET](docs/adapting.md): settings, profiles, plugins
 - [Project file format](docs/file-format.md)
 - [Development](docs/development.md): tests, comparison with MATLAB, building the programs
+
+## License
+
+[MIT](LICENSE). The downloads also contain Python, Qt for Python (LGPL) and other libraries, which
+keep their own licenses.
