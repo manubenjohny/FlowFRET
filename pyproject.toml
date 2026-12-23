@@ -42,6 +42,7 @@ testpaths = ["tests"]
 pythonpath = ["src", "tests"]
 qt_api = "pyside6"
 addopts = "-q"
+faulthandler_timeout = 120  # a test that hangs shows where
 
 [tool.ruff]
 line-length = 110

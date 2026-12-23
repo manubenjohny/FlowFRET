@@ -25,6 +25,7 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
       - run: pytest
+        timeout-minutes: 10
         env:
           QT_QPA_PLATFORM: offscreen
       - run: pyinstaller --noconfirm packaging/flowfret.spec
