@@ -1,0 +1,282 @@
+"""The analysis must return the numbers a synthetic experiment was made with."""
+
+import numpy as np
+import pytest
+
+from flowfret.core import calibration, gating, pipeline
+from flowfret.core.binding import MODELS
+from flowfret.core.experiment import Cancelled
+from flowfret.core.fitting import EMAX_ONLY, FREE, KD_ONLY, FitError, fit_cells, shared_plateaus
+from flowfret.core.fret import Cells, free_concentrations
+from flowfret.core.naming import CONSTRUCTS, classify, sort_order
+from flowfret.core.settings import AutoLoadSettings, FitSettings, Settings
+from flowfret.core.stats import prctile, robust_line, trimmean
+from synth import Truth, experiment
+
+
+def test_files_are_classified(exp):
+    assert {c: len(v) for c, v in exp.files.items()} == {
+        "Constructs": 3, "Spurious_FRET": 1, "Dimers": 3, "Donor": 1, "Acceptor": 1,
+        "Background": 1, "Red_only": 0
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("method", ["valley", "classic"])
+def test_gates_keep_cells_not_debris(exp, method):
+    exp.settings.gating.method = method
+    pipeline.auto_gate_all(exp)
+    for f in exp.constructs:
+        kept = f.events["FSCH"][f.mask]
+        assert (kept > 30000).mean() > 0.97
+        singles = (f.events["FSCH"] > 30000) & (f.events["FSCA"] / f.events["FSCH"] < 1.7)
+        assert (f.mask & singles).sum() > 0.75 * singles.sum()
+
+
+def test_valley_separates_cells_that_touch_the_debris():
+    # Debris is three times denser and the saddle lies above half the cell peak:
+    # the rule of the MATLAB program then gates the debris.
+    y, x = np.mgrid[0:80, 0:80]
+    blob = lambda a, i, s: a * np.exp(-((x - i) ** 2 + (y - i) ** 2) / (2 * s * s))  # noqa: E731
+    counts = np.round(blob(300, 8, 6) + blob(100, 24, 8))
+    classic = gating.pick_cell_cluster(counts, 0.5)
+    valley = gating.pick_cell_cluster_valley(counts, 0.5)
+    assert classic[8, 8] and not classic[24, 24]
+    assert valley[24, 24] and not valley[8, 8]
+
+
+def test_calibration_recovers_truth(fitted):
+    t, c = Truth(), fitted.cal
+    np.testing.assert_allclose([c.bg_cfp, c.bg_yfp, c.bg_fret], t.bg[:3], atol=0.5)
+    np.testing.assert_allclose([c.ra1, c.rd1, c.g, c.f], [t.ra1, t.rd1, t.g, t.f], rtol=0.03)
+    assert c.rd2 == pytest.approx(t.rd2, abs=0.002)
+    assert abs(c.ea_slope) < 1e-7 and abs(c.ed_slope) < 1e-7
+
+
+def test_repeating_the_calibration_changes_nothing(fitted):
+    before = fitted.cal
+    pipeline.calibrate(fitted)
+    assert fitted.cal == before
+    fitted.touch("Donor")
+    pipeline.calibrate(fitted)
+    assert fitted.cal == before
+
+
+def test_fits_recover_truth(fitted):
+    for f in fitted.constructs:
+        want = 40000 if "Mut" in f.name else 8000
+        assert f.fit.kd == pytest.approx(want, rel=0.12)
+        assert f.fit.ed_max == pytest.approx(0.4, rel=0.08)
+        assert f.fit.ea_max == pytest.approx(0.4, rel=0.08)
+        assert not f.fit.note
+
+
+def cells(kd=5000.0, emax=0.4, n=1.0, noise=0.01, size=3000, model="1:1"):
+    rng = np.random.default_rng(3)
+    nd, na = np.exp(rng.normal(8.8, 1.2, (2, size)))
+    fd, fa = MODELS[model].fractions(nd, na, kd, n)
+    ed, ea = emax * fd + rng.normal(0, noise, size), emax * fa + rng.normal(0, noise, size)
+    d, a = free_concentrations(nd, na, kd, n)
+    z = np.zeros(size)
+    return Cells(np.arange(size), z, z, z, ea, ed, nd, na, d, a)
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [{}, {"kd_from": "both"}, {"kd_from": "ea"}, {"log_kd": True}, {"balanced_weights": True},
+     {"clean_cells": True},
+     {"kd_from": "both", "log_kd": True, "balanced_weights": True, "clean_cells": True}],
+)  # fmt: skip
+def test_every_fit_option(opts):
+    o = FitSettings(**opts)
+    r = fit_cells(cells(), FREE, o)
+    assert (r.kd, r.ea_max, r.ed_max) == pytest.approx((5000, 0.4, 0.4), rel=0.08)
+    assert r.ci[0, 0] < r.kd < r.ci[0, 1]
+    r = fit_cells(cells(), KD_ONLY, o, ea_max=0.4, ed_max=0.4)
+    assert r.kd == pytest.approx(5000, rel=0.08) and (r.ea_max, r.ed_max) == (0.4, 0.4)
+    r = fit_cells(cells(), EMAX_ONLY, o, kd=5000)
+    assert r.kd == 5000 and (r.ea_max, r.ed_max) == pytest.approx((0.4, 0.4), rel=0.05)
+
+
+@pytest.mark.parametrize("n", [0.5, 2.0])
+def test_stoichiometric_model(n):
+    c = cells(n=n, model="nD/nA")
+    r = fit_cells(c, FREE, FitSettings(model="nD/nA", kd_from="both"), n=n)
+    assert (r.kd, r.ea_max, r.ed_max) == pytest.approx((5000, 0.4, 0.4), rel=0.08)
+
+
+def test_non_binder_and_too_few_cells():
+    r = fit_cells(cells(emax=0.0), FREE, FitSettings())
+    assert "non-binder" in r.note
+    with pytest.raises(FitError, match="cells to fit"):
+        fit_cells(cells(size=3), FREE, FitSettings())
+
+
+def test_free_concentrations_obey_mass_action():
+    nd, na, kd = np.array([10.0, 500, 9000]), np.array([400.0, 500, 20]), 300.0
+    for n in (1.0, 0.5, 2.0):
+        d, a = free_concentrations(nd, na, kd, n)
+        assert (d > 0).all() and (a > 0).all()
+        # n sites on the acceptor (n > 1), or 1/n sites on the donor
+        sites, partner = (na * n, d) if n >= 1 else (nd / n, a)
+        bound = (nd - d) if n >= 1 else (na - a)
+        np.testing.assert_allclose((sites - bound) * partner / bound, kd, rtol=1e-9)
+
+
+def test_edges_belong_to_a_polygon():
+    sq = [(0, 0), (4, 0), (4, 4), (0, 4)]
+    x, y = np.array([2, 0, 4, 4, 5, -1, 2.0]), np.array([2, 0, 4, 1, 1, 2, 4.0])
+    np.testing.assert_array_equal(gating.in_polygon(x, y, sq), [1, 1, 1, 1, 0, 0, 1])
+    assert not gating.in_polygon(x, y, [(0, 0), (1, 1)]).any()
+
+
+def test_statistics():
+    assert prctile(np.arange(1.0, 5), 50) == 2.5
+    assert trimmean(np.array([*[5.0] * 98, 1e9, -1e9]), 2) == 5
+    x = np.arange(100.0)
+    y = 3 + 2 * x
+    y[::10] += 1000
+    np.testing.assert_allclose(robust_line(x, y), (3, 2), atol=1e-3)
+
+
+def test_changes_make_results_outdated(fitted):
+    f = fitted.constructs[0]
+    assert not fitted.fit_outdated(f)
+    fitted.edit_calibration("rd1", 3.0)
+    assert fitted.fit_outdated(f)
+    assert fitted.status["dimers"] == "stale" and fitted.status["rd"] == "done"
+
+
+def test_typed_g_and_f_are_kept(fitted):
+    fitted.edit_calibration("g", 0.03)
+    fitted.touch("Dimers")
+    pipeline.calibrate(fitted)
+    assert fitted.cal.g == 0.03
+    fitted.edit_calibration("g", 0)
+    fitted.touch("Dimers")
+    pipeline.calibrate(fitted)
+    assert fitted.cal.g == pytest.approx(0.02, rel=0.05)
+
+
+def test_missing_controls_are_explained(exp):
+    exp.remove(list(exp.files["Dimers"]))
+    pipeline.auto_gate_all(exp)
+    pipeline.calibrate(exp)
+    assert any("no Dimers files" in m for m in exp.log)
+    with pytest.raises(calibration.CalibrationError, match="Dimers"):
+        calibration.dimers(exp)
+
+
+def test_files_without_a_scatter_channel_or_damaged(tmp_path):
+    experiment(tmp_path, n=3000)
+    (tmp_path / "Broken.fcs").write_bytes(b"nothing useful")
+    from conftest import loaded
+
+    exp = loaded(tmp_path)
+    assert len(exp.constructs) == 3
+    assert any("Broken" in m for m in exp.log)
+
+
+def test_long_columns_are_split_without_a_trace(exp, monkeypatch):
+    from flowfret.core import blocks
+
+    pipeline.auto_gate_all(exp)
+    pipeline.calibrate(exp)
+    f = exp.constructs[0]
+    whole, mask = exp.cells(f), f.mask
+    monkeypatch.setattr(blocks, "BLOCK", 1000)
+    exp.apply_gates(f)
+    np.testing.assert_array_equal(f.mask, mask)
+    split = exp.cells(f)
+    np.testing.assert_array_equal(split.index, whole.index)
+    np.testing.assert_array_equal(split.ea, whole.ea)
+    exp._counts.clear()
+    assert exp.n_cells(f) == len(whole)
+
+
+def test_huge_files_are_fitted_on_a_sample(exp):
+    pipeline.auto_gate_all(exp)
+    pipeline.calibrate(exp)
+    f = exp.constructs[0]
+    exp.settings.fit.max_cells = 1500
+    pipeline.fit_file(exp, f, FREE)
+    assert 700 < f.fit.n_cells <= 1501 and "even sample" in f.fit.options
+    assert f.fit.kd == pytest.approx(8000, rel=0.2)
+
+
+def test_cancel(exp):
+    def stop(_a, _t):
+        raise Cancelled
+
+    with pytest.raises(Cancelled):
+        pipeline.auto_gate_all(exp, stop)
+
+
+def test_names():
+    r = AutoLoadSettings()
+    assert classify("Dimers_C5V", r)[0] == "Dimers"
+    assert classify("calib_CER", r)[0] == "Donor"
+    assert classify("Calib_thing", r) == (None, "calibration file of unknown type")
+    assert classify("Calib_ven_sp", r) == ("Spurious_FRET", "also matches Acceptor")
+    assert classify("WT-1", r)[0] == CONSTRUCTS
+    names = ["10 Min_A-1", "2 Min_A-1", "2 Min_A-2", "2 Min_B-1"]
+    assert [names[i] for i in sort_order(names, "construct")] == [
+        "2 Min_A-1", "2 Min_A-2", "10 Min_A-1", "2 Min_B-1"]  # fmt: skip
+
+
+def short_range(kd, seed, emax=0.4, size=250):
+    """Few cells that cover only the start of the curve."""
+    rng = np.random.default_rng(seed)
+    nd, na = np.exp(rng.normal(7.6, 0.8, size)), np.exp(rng.normal(8.4, 0.8, size))
+    fd, fa = MODELS["1:1"].fractions(nd, na, kd, 1.0)
+    ed, ea = (emax * f + rng.normal(0, 0.02, size) for f in (fd, fa))
+    z = np.zeros(size)
+    return Cells(np.arange(size), z, z, z, ea, ed, nd, na, *free_concentrations(nd, na, kd))
+
+
+@pytest.mark.parametrize("kd_from", ["ed", "ea", "both"])
+def test_shared_plateau_pins_down_kd(kd_from):
+    o = FitSettings(kd_from=kd_from, balanced_weights=True, clean_cells=True, log_kd=True)
+    kds = [3e3, 6e3, 1e4, 2e4, 3e4, 5e3]
+    files = [(short_range(k, i), 1.0) for i, k in enumerate(kds)]
+    s = shared_plateaus(files, o)
+    assert (s.ea_max, s.ed_max) == pytest.approx((0.4, 0.4), rel=0.15)
+    assert s.used == 6 and np.isfinite(s.pull).all() and all(0 < e < 0.1 for e in s.error)
+    off = lambda mode, *e: np.median([  # noqa: E731
+        abs(np.log(fit_cells(c, mode, o, 0, *e).kd / k))
+        for (c, _), k in zip(files, kds, strict=True)])  # fmt: skip
+    assert off(KD_ONLY, s.ea_max, s.ed_max) < min(0.2, off(FREE) + 0.02)
+
+
+def test_shared_plateau_shows_the_odd_file():
+    o = FitSettings(kd_from="both")
+    files = [(short_range(5e3, i), 1.0) for i in range(5)] + [(short_range(3e3, 9, emax=0.8), 1.0)]
+    s = shared_plateaus([*files, (cells(size=3), 1.0)], o)
+    assert s.used == 6 and np.isnan(s.pull[6])
+    assert np.nanargmax(np.abs(s.pull)) == 5 and abs(s.pull[5]) > 0.1
+    with pytest.raises(FitError):
+        shared_plateaus([(cells(size=3), 1.0)], o)
+
+
+def test_files_for_a_shared_plateau_reach_far():
+    r = [pipeline.Reach(300, 1e3, 1e3 * (i + 1)) for i in range(12)] + [pipeline.Reach(30, 1e3, 9e4)]
+    assert pipeline.far_reaching(r, "ed") == [9, 10, 11]  # not the one with few cells
+    assert pipeline.far_reaching([], "ed") == []
+
+
+def test_settings_of_version_1_keep_the_joint_fit():
+    assert Settings.from_dict({"fit": {"joint_kd": True}}).fit.kd_from == "both"
+    assert Settings.from_dict({"fit": {"joint_kd": True, "kd_from": "ea"}}).fit.kd_from == "ea"
+
+
+def test_quality_tells_good_from_doubtful_fits():
+    r = fit_cells(cells(), FREE, FitSettings())
+    assert r.quality == "good" and np.isnan(r.plateau_effect)
+    doubtful = [fit_cells(short_range(3e4, i), FREE, FitSettings()) for i in range(6)]
+    assert all(r.quality != "good" and r.note for r in doubtful)
+    c = cells()
+    c.ea = 0.6 * c.ea  # the two curves no longer tell the same story
+    r = fit_cells(c, KD_ONLY, FitSettings(), 0, 0.4, 0.4)
+    assert r.quality == "unreliable" and "apart" in r.note
+    r = fit_cells(cells(), KD_ONLY, FitSettings(), 0, 0.4, 0.4)
+    assert r.quality == "good" and r.plateau_effect > 0.1
+    assert fit_cells(cells(), EMAX_ONLY, FitSettings(), 5000).quality == ""

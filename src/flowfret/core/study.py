@@ -1,0 +1,140 @@
+"""Several data sets analysed together, each with its own controls and calibration."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from datetime import datetime
+
+from .experiment import DataFile, Experiment, no_progress, parallel
+from .fret import Cells
+from .settings import Settings
+
+LOG_LINES = 5000
+
+
+class Study:
+    """One or more data sets that share the settings.
+
+    Everything that concerns a file (cells, counts, fits) uses the calibration, limits
+    and gates of the data set the file belongs to. The methods that take a file have the
+    same names as those of ``Experiment``, so tables, figures and fits work on both.
+    """
+
+    def __init__(self, settings: Settings | None = None, say: Callable[[str], None] | None = None):
+        self._settings = settings or Settings()
+        self._say = say or (lambda _msg: None)
+        self.log: list[str] = []  # kept with the project
+        self.sets: list[Experiment] = []
+        self.active = self.new_set()
+
+    @classmethod
+    def of(cls, *sets: Experiment, say: Callable[[str], None] | None = None) -> Study:
+        out = cls(sets[0].settings, say or sets[0].say)
+        out.sets = []
+        for s in sets:
+            out.adopt(s)
+        out.active = out.sets[0]
+        return out
+
+    # --- data sets ---------------------------------------------------------
+    @property
+    def many(self) -> bool:
+        return len(self.sets) > 1
+
+    def new_set(self, name: str = "") -> Experiment:
+        return self.adopt(Experiment(self._settings), name)
+
+    def adopt(self, exp: Experiment, name: str | None = None) -> Experiment:
+        """Add a data set; its name is made unique."""
+        exp.settings = self._settings
+        exp.say = lambda msg: self.say(msg, exp)
+        exp.name = self.unique(exp.name if name is None else name)
+        self.sets.append(exp)
+        return exp
+
+    def unique(self, name: str, but: Experiment | None = None) -> str:
+        taken = {s.name for s in self.sets if s is not but}
+        base, k = name.strip() or ("Data set" if taken else ""), 2
+        name = base
+        while name in taken:
+            name, k = f"{base} ({k})", k + 1
+        return name
+
+    def drop_set(self, exp: Experiment) -> None:
+        self.sets.remove(exp)
+        if not self.sets:
+            self.new_set()
+        if self.active is exp:
+            self.active = self.sets[0]
+
+    def owner(self, f: DataFile) -> Experiment:
+        for s in (self.active, *self.sets):
+            if any(f is g for g in s.files[f.category]):
+                return s
+        raise KeyError(f.name)
+
+    def say(self, msg: str, exp: Experiment | None = None) -> None:
+        if exp is not None and self.many:
+            warn = "Warning: " if msg.startswith("Warning: ") else ""
+            msg = f"{warn}[{exp.name}] {msg[len(warn) :]}"
+        self.log.append(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {msg}")
+        del self.log[:-LOG_LINES]
+        self._say(msg)
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings
+
+    @settings.setter
+    def settings(self, new: Settings) -> None:
+        self._settings = new
+        for s in self.sets:
+            s.settings = new
+
+    # --- files of every data set -------------------------------------------
+    def all_files(self) -> list[DataFile]:
+        return [f for s in self.sets for f in s.all_files()]
+
+    @property
+    def constructs(self) -> list[DataFile]:
+        return [f for s in self.sets for f in s.constructs]
+
+    def remove(self, files: Iterable[DataFile]) -> None:
+        for f in list(files):
+            self.owner(f).remove([f])
+
+    def move(self, f: DataFile, exp: Experiment, category: str, position: int | None = None) -> None:
+        """To another category, or to another data set, whose calibration then applies."""
+        old = self.owner(f)
+        if old is not exp:
+            old.remove([f])
+            f.category = category
+            exp.files[category].append(f)
+            exp.touch(category)
+        exp.move(f, category, position)
+
+    # --- one file, with its own calibration --------------------------------
+    def ready(self, f: DataFile) -> bool:
+        return self.owner(f).cal.ready()
+
+    def set_name(self, f: DataFile) -> str:
+        return self.owner(f).name
+
+    def label(self, f: DataFile) -> str:
+        return f"{self.set_name(f)} / {f.name}" if self.many else f.name
+
+    def cells(self, f: DataFile, region: bool = True, limit: int | None = None) -> Cells:
+        return self.owner(f).cells(f, region, limit)
+
+    def n_cells(self, f: DataFile) -> int:
+        return self.owner(f).n_cells(f)
+
+    def signature(self, f: DataFile) -> str:
+        return self.owner(f).signature(f)
+
+    def fit_outdated(self, f: DataFile) -> bool:
+        return self.owner(f).fit_outdated(f)
+
+    def count_all(self) -> None:
+        for _ in parallel(self.n_cells, self.constructs, no_progress, "Counting"):
+            pass

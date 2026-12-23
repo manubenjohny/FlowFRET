@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "flowfret"
+description = "Binding curves (Kd, Emax) from flow-cytometry three-cube FRET"
+readme = "README.md"
+requires-python = ">=3.11"
+dynamic = ["version"]
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "h5py>=3.11",
+    "matplotlib>=3.9",
+    "PySide6-Essentials>=6.7",
+    "pyqtgraph>=0.13.7",
+]
+classifiers = [
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-qt>=4.4", "ruff>=0.6", "pyinstaller>=6.10"]
+
+[project.scripts]
+flowfret = "flowfret.cli:main"
+
+[project.gui-scripts]
+flowfret-gui = "flowfret.cli:main"
+
+[tool.hatch.version]
+path = "src/flowfret/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flowfret"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+qt_api = "pyside6"
+addopts = "-q"
+
+[tool.ruff]
+line-length = 110
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+ignore = ["SIM108"]

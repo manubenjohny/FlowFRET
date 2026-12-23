@@ -1,0 +1,63 @@
+# Push a tag such as v1.0.0 to build the programs and attach them to a draft release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: Windows }
+          - { os: macos-latest, name: macOS-Apple-silicon }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: pytest
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - run: pyinstaller --noconfirm packaging/flowfret.spec
+      - name: Check that the program runs
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python tools/make_demo_data.py demo
+          if [ "$RUNNER_OS" = Windows ]; then app=dist/FlowFRET/flowfret-cli.exe
+          else app=dist/FlowFRET.app/Contents/MacOS/FlowFRET; fi
+          "$app" run demo --figures
+          test -s demo/flowfret-results/summary.csv
+      - name: Zip (Windows)
+        if: runner.os == 'Windows'
+        run: Compress-Archive dist/FlowFRET FlowFRET-${{ matrix.name }}.zip
+      - name: Zip (macOS)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/FlowFRET.app FlowFRET-${{ matrix.name }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlowFRET-${{ matrix.name }}
+          path: FlowFRET-*.zip
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" FlowFRET-*.zip --draft --generate-notes --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

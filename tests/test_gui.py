@@ -1,0 +1,605 @@
+"""The window, driven the way a person would, on synthetic data."""
+
+import numpy as np
+import pytest
+
+pytest.importorskip("pytestqt")
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QTextBrowser
+
+import synth
+from flowfret.core import pipeline, project, render
+from flowfret.core.experiment import Cancelled
+from flowfret.gui import dialogs, fitting, forms, gating, jobs, main, plots, recovery, red
+from flowfret.gui.plots import Cloud, CloudPlot
+
+
+@pytest.fixture
+def window(qtbot, monkeypatch):
+    def unexpected(*a, **_k):
+        raise AssertionError(f"unexpected message: {a[1:]}")
+
+    for name in ("warning", "critical", "question", "information"):
+        monkeypatch.setattr(QMessageBox, name, unexpected)
+    w = main.MainWindow()
+    w.resize(1200, 800)
+    w.show()
+    qtbot.addWidget(w, before_close_func=lambda w: setattr(w, "unsaved", False))
+    return w
+
+
+@pytest.fixture
+def ready(window, fitted, tmp_path, qtbot):
+    assert window.open_path(project.save(fitted, tmp_path / "x"))
+    qtbot.wait(80)
+    return window
+
+
+def accept(monkeypatch, cls, act=lambda d: None):
+    def run(d):
+        act(d)
+        d.accept()
+        return d.result()
+
+    monkeypatch.setattr(cls, "exec", run)
+
+
+def pixel(plot, x, y) -> QPoint:
+    return plot.mapFromScene(plot.plotItem.vb.mapViewToScene(plot.plotItem.vb.mapToView(
+        plot.plotItem.vb.mapFromView(QPointF(x, y)))))  # fmt: skip
+
+
+def draw(qtbot, plot, pts):
+    for x, y in pts:
+        qtbot.mouseClick(plot.viewport(), Qt.MouseButton.LeftButton, pos=pixel(plot, x, y))
+    qtbot.keyClick(plot, Qt.Key.Key_Return)
+
+
+from PySide6.QtCore import QPointF  # noqa: E402
+
+
+def test_folder_to_fit(window, data, monkeypatch, tmp_path, qtbot):
+    accept(monkeypatch, dialogs.LoadDialog)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(data))
+    assert window.load_folder()
+    assert len(window.exp.all_files()) == 10
+    assert window.auto_gate_all(window) and window.calibrate()
+    accept(monkeypatch, fitting.FitDialog)
+    window.fit_all()
+    kd = window.exp.constructs[0].fit.kd
+    assert kd == pytest.approx(8000, rel=0.12)
+    assert window.table.rowCount() == 3 and window.fit_edits["kd"].value() == kd
+    assert window.windowTitle().startswith("New analysis *")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "p.ffproj"), ""))
+    assert window.save_project() and not window.unsaved
+    assert project.load(tmp_path / "p.ffproj").constructs[0].fit.kd == kd
+
+
+def test_full_pipeline(window, data, monkeypatch):
+    accept(monkeypatch, dialogs.LoadDialog)
+    accept(monkeypatch, gating.GateWindow)
+    accept(monkeypatch, fitting.FitDialog, lambda d: (d.modes.button(1).click(),
+                                                      d.held_table.set_every(0.4, 0.4)))  # fmt: skip
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(data))
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: 0)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: next(
+        b for b in box.buttons() if b.text() == "Automatic"))  # fmt: skip
+    window.full_pipeline()
+    f = window.exp.constructs[0]
+    assert f.fit.mode == "Kd Only" and f.fit.ea_max == 0.4
+    assert f.fit.kd == pytest.approx(8000, rel=0.12)
+
+
+def test_every_category_can_be_shown(ready, qtbot):
+    for cat, files in ready.exp.files.items():
+        if not files:
+            continue
+        ready.tree.fill(ready.exp, files)
+        ready.selection_changed()
+        for key in ("subtract", "all"):
+            ready.checks[key].toggle()
+        for b in (*ready.bar.styles.values(), ready.bar.norm_x, *ready.bar.toggles.values()):
+            b.click()
+        qtbot.wait(40)
+        assert ready.shown == cat and ready.raw[0].image.image is not None
+    ready.checks["raw"].setChecked(False)
+    assert ready.raw_box.isHidden()
+
+
+def test_editing_values(ready):
+    f = ready.exp.constructs[0]
+    e = ready.cal_edits["rd1"]
+    e.setText("3.5")
+    e.editingFinished.emit()
+    assert ready.exp.cal.rd1 == 3.5 and ready.unsaved and "Outdated" in ready.note.text()
+    e.setText("nonsense")
+    e.editingFinished.emit()
+    assert ready.exp.cal.rd1 == 3.5 and e.text() == "3.5"
+    e = ready.fit_edits["kd"]
+    e.setText("1234")
+    e.editingFinished.emit()
+    assert f.fit.kd == 1234 and f.fit.mode == "typed"
+    g = ready.cal_edits["g"]
+    g.setText("0.05")
+    g.editingFinished.emit()
+    assert ready.exp.cal.gf_manual and not ready.gf_note.isHidden()
+
+
+def test_copy_and_paste_fit_values(ready):
+    a, b = ready.exp.constructs[:2]
+    ready.copy_fit()
+    ready.tree.fill(ready.exp, [b])
+    ready.paste_fit()
+    assert b.fit.kd == pytest.approx(a.fit.kd, rel=1e-4)
+    QApplication.clipboard().setText(
+        "Kd = \t 512.25000 \n nDnA = \t 1.000000 \n EAmax = \t 0.30000 \n EDmax = \t 0.20000"
+    )
+    ready.paste_fit()  # text copied from the MATLAB program
+    assert (b.fit.kd, b.fit.ea_max, b.fit.ed_max) == (512.25, 0.3, 0.2)
+
+
+def test_gate_window(ready, qtbot, monkeypatch, tmp_path):
+    f = ready.exp.constructs[0]
+    w = gating.GateWindow(ready, f)
+    qtbot.addWidget(w)
+    w.show()
+    qtbot.wait(60)
+    before = f.n_gated
+    p = w.plots[0]
+    w.pick(0)
+    draw(qtbot, p, [(40000, 25000), (70000, 25000), (70000, 50000), (40000, 50000)])
+    assert len(f.gates[0]) == 4 and 0 < f.n_gated < before
+    np.testing.assert_allclose(f.gates[0][2], (70000, 50000), rtol=0.03)
+    # Dragging a corner of the drawn gate
+    roi = w.rois[0]
+    roi.movePoint(roi.getHandles()[0], QPointF(0, 0), coords="parent")
+    assert f.gates[0][:, 0].min() < 1000
+    w.pick(1)
+    qtbot.keyClick(w.plots[1], Qt.Key.Key_Escape)
+    w.clear(1)
+    assert f.gates[1] is None
+    w.auto(1)
+    w.to_all()
+    assert all(np.array_equal(g.gates[0], f.gates[0]) for g in ready.exp.all_files())
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "g.json"), ""))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(tmp_path / "g.json"), ""))
+    w.save()
+    w.go(1)
+    w.clear(0)
+    w.load()
+    np.testing.assert_allclose(w.file.gates[0], f.gates[0])
+
+
+@pytest.mark.parametrize("log", [False, True])
+def test_fit_region_and_inspection(ready, qtbot, monkeypatch, log):
+    if log:
+        ready.bar.toggles["log_x"].click()
+    f = ready.exp.constructs[0]
+    n = ready.exp.n_cells(f)
+    qtbot.wait(40)
+    ready.pick_region()
+    lo, hi = (np.log10(3000), np.log10(40000)) if log else (3000, 40000)
+    draw(qtbot, ready.fret[1], [(lo, 0.0), (hi, 0.0), (hi, 0.6), (lo, 0.6)])
+    assert f.region.ed is not None and 0 < ready.exp.n_cells(f) < n
+    assert f.region.ed[0, 0] == pytest.approx(3000, rel=0.15)
+    assert not ready.fret[0].picking
+    ready.clear_region()
+    assert ready.exp.n_cells(f) == n
+    shown = []
+    monkeypatch.setattr(dialogs.InspectDialog, "show", lambda d: shown.append(d))
+    ready.inspect()
+    draw(qtbot, ready.fret[1], [(lo, 0.0), (hi, 0.0), (hi, 0.6), (lo, 0.6)])
+    assert len(shown) == 1
+
+
+def test_gf_window(ready, monkeypatch, qtbot):
+    d = dialogs.GFDialog(ready.exp, ready)
+    qtbot.addWidget(d)
+    assert d.g.value() == pytest.approx(0.02, rel=0.05)
+    d.pct.setValue(20)
+    d.center.setCurrentIndex(1)
+    d.apply()
+    assert not ready.exp.cal.gf_manual and ready.exp.settings.calibration.dimer_min_percentile == 20
+    d._region(np.array([(0, -3), (1, -3), (1, 9), (0, 9.0)]))
+    d.apply()
+    assert ready.exp.cal.gf_manual
+    ready.exp.cal.gf_manual = False
+    shown = []
+    monkeypatch.setattr(dialogs.SpuriousDialog, "exec", lambda d: shown.append(d))
+    ready.spurious()
+    assert shown
+
+
+def test_moving_and_removing_files(ready):
+    exp = ready.exp
+    a, b, c = exp.constructs
+    ready.move_files([c], "Constructs", 0)
+    assert exp.constructs == [c, a, b]
+    ready.move_files([c, a], "Constructs", 3)
+    assert exp.constructs == [b, c, a]
+    ready.move_files([a], "Dimers", -1)
+    assert exp.files["Dimers"][-1] is a and exp.status["dimers"] == "stale"
+    ready.remove([b, c])
+    assert exp.constructs == [] and ready.table.rowCount() == 0
+
+
+def test_settings_dialog(qtbot, window, monkeypatch, tmp_path):
+    s = window.exp.settings
+    d = forms.SettingsDialog(s)
+    qtbot.addWidget(d)
+    assert d.collect() == s
+    d.editors["fit", "kd_from"].setCurrentIndex(2)
+    d.editors["mask", "floor"].setText("450")
+    d.editors["gating", "panels"].setText("FSCH, SSCH; FSCA, FSCH")
+    d.editors["autoload", "donor"].setText("cer, tq2")
+    d.channels.add_row("live", "7aad", "")
+    new = d.collect()
+    assert new.fit.kd_from == "both" and new.mask.floor == 450 and new.autoload.donor == ["cer", "tq2"]
+    assert new.gating.panels == [["FSCH", "SSCH"], ["FSCA", "FSCH"]]
+    assert new.channels.tokens["LIVE"] == ["7aad"]
+    path = str(tmp_path / "s.json")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (path, ""))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (path, ""))
+    d.export_file()
+    other = forms.SettingsDialog(s)
+    qtbot.addWidget(other)
+    other.import_file()
+    assert other.collect() == new
+    d.editors["gating", "panels"].setText("FSCH")
+    with pytest.raises(ValueError, match="pairs"):
+        d.collect()
+
+
+def test_limits_dialog(ready, monkeypatch):
+    accept(monkeypatch, dialogs.LimitsDialog, lambda d: d.edits["cfp_min"].setText("700"))
+    f = ready.exp.constructs[0]
+    n = ready.exp.n_cells(f)
+    ready.edit_limits()
+    assert ready.exp.limits.cfp_min == 700 and ready.exp.limits_manual
+    assert ready.exp.n_cells(f) < n
+
+
+def test_exports(ready, monkeypatch, tmp_path):
+    accept(monkeypatch, dialogs.ExportFigureDialog, lambda d: d.what.setCurrentIndex(2))
+    for name, call in (
+        ("f.png", ready.export_figure),
+        ("r.csv", ready.export_table),
+        ("c.csv", ready.export_cells),
+    ):
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, n=name: (str(tmp_path / n), ""))
+        call()
+        assert (tmp_path / name).stat().st_size > 300
+    assert not ready.unsaved
+    ready.copy_table()
+    assert QApplication.clipboard().text().count("\n") == 3
+
+
+def test_paste_from_spreadsheet():
+    names = ["A", "B", "C"]
+    text = "Construct\tEAmax\tEDmax\nC\t0.3\t0.4\nA\t\t0.2\nZ\t1\t1\n"
+    assert fitting.parse_held(text, names) == ({2: (0.3, 0.4), 0: (0.0, 0.2)}, 1, True)
+    assert fitting.parse_held("0.1\t0,2\n0.3\t0.4", names) == ({0: (0.1, 0.2), 1: (0.3, 0.4)}, 0, False)
+    assert fitting.parse_held("hello", names)[0] == {}
+
+
+def test_jobs(qtbot, window):
+    import time
+
+    assert jobs.run_job(window, "x", lambda p: 7) == 7
+    with pytest.raises(ZeroDivisionError):
+        jobs.run_job(window, "x", lambda p: 1 / 0)
+
+    def slow(progress):
+        for i in range(400):
+            progress(i / 400, "working")
+            time.sleep(0.01)
+
+    def press_cancel():
+        for d in QApplication.topLevelWidgets():
+            if isinstance(d, QDialog) and d.isVisible():
+                d.canceled.emit()
+
+    from PySide6.QtCore import QTimer
+
+    QTimer.singleShot(600, press_cancel)
+    with pytest.raises(Cancelled):
+        jobs.run_job(window, "x", slow)
+
+
+def test_closing_offers_to_save(ready, monkeypatch):
+    ready.unsaved = True
+    b = QMessageBox.StandardButton
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: b.Cancel)
+    assert not ready.close()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: b.Discard)
+    assert ready.close()
+
+
+def test_plot_counts_every_event(qtbot):
+    p = CloudPlot("x", "y")
+    qtbot.addWidget(p)
+    p.resize(300, 300)
+    p.show()
+    rng = np.random.default_rng(0)
+    c = Cloud(rng.random(100_000), rng.random(100_000), "#000000")
+    p.set_clouds([c])
+    p.set_home((0, 1), (0, 1))
+    qtbot.wait(60)
+    assert render.count_pixels(c.x, c.y, (0, 1), (0, 1), 200, 200).sum() == 100_000
+    (x0, x1), _ = p.view()
+    assert (x0, x1) == (0, 1)
+
+
+def test_missing_controls_do_not_break_the_window(window, data, monkeypatch):
+    rows = [(p, c) for p, c, _ in pipeline.scan_folder(data, window.exp) if c == "Constructs"]
+    assert window._load([(None, "a", rows)])
+    window.calibrate()
+    assert not window.exp.cal.ready()
+    told = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: told.append(a[2]))
+    window.fit_all()
+    assert "calibration first" in told[0]
+
+
+def test_look_of_the_cells(ready, qtbot):
+    look, bar, p = ready.settings.plot, ready.bar, ready.fret[1]
+    assert ready.exp.settings.plot is look  # figures use what is on screen
+
+    def picture():
+        qtbot.wait(60)
+        return p.image.image.copy()
+
+    faint = picture()
+    bar.opacity.setValue(90)
+    assert look.opacity > 0.25 and picture()[..., 3].sum() > faint[..., 3].sum()
+    bar.opacity.setValue(0)
+    assert look.opacity == 0 and not picture().any()
+    bar.norm_x.click()  # plain dots have no density: switches to the density colours
+    assert look.style == "density" and look.norm_x and bar.styles["density"].isChecked()
+    normalised = picture()
+    bar.norm_x.click()
+    assert not np.array_equal(picture(), normalised)
+    bar.toggles["lines"].click()
+    picture()
+    assert p._outlines
+    bar.toggles["lines"].click()
+    bar.toggles["medians"].click()
+    n = len(p._extras)
+    bar.toggles["medians"].click()
+    assert len(p._extras) == n - 1
+    bar.styles["contours"].click()
+    bar.colors.setCurrentIndex(bar.colors.findData("jet"))
+    bar.colors.activated.emit(0)
+    assert look.colormap == "jet" and picture().any()
+
+
+def test_limits_typed_on_the_plot(ready, qtbot):
+    p = ready.fret[0]
+
+    def enter(edit, text):
+        qtbot.mouseClick(edit, Qt.MouseButton.LeftButton)
+        edit.selectAll()
+        qtbot.keyClicks(edit, text)
+        qtbot.keyClick(edit, Qt.Key.Key_Return)
+
+    x_from, x_to, _, y_to = p._limit_edits
+    assert p.auto_button.isHidden()
+    auto = p.view()[0]
+    assert auto[0] == 0 and plots.parse_number(x_to.text()) == pytest.approx(auto[1])
+    enter(x_to, "50k")
+    enter(y_to, "0.5")
+    assert p.view()[0] == pytest.approx((0, 50_000)) and p.view()[1] == pytest.approx((-0.1, 0.5))
+    ready.tree.fill(ready.exp, ready.exp.constructs[1:2])
+    ready.selection_changed()  # typed limits stay for the next file
+    assert p.view()[0] == pytest.approx((0, 50_000)) and not p.auto_button.isHidden()
+    enter(x_from, "60k")  # above the other end
+    enter(x_from, "abc")
+    assert p.view()[0] == pytest.approx((0, 50_000)) and x_from.text() == "0"
+    p.auto_button.click()
+    assert p.view()[0][1] > 6e4 and p.auto_button.isHidden()
+    p.plotItem.vb.setRange(xRange=(0, 2e4), yRange=(0, 0.3), padding=0)
+    p.keep_button.click()
+    assert p.locked[0] == pytest.approx((0, 2e4))
+
+
+@pytest.mark.parametrize("text, value", [
+    ("120k", 120e3), ("1.5M", 1.5e6), ("120,000", 120e3), ("0,5", 0.5), ("0,500", 0.5), ("-0.1", -0.1),
+])  # fmt: skip
+def test_numbers_as_people_type_them(text, value):
+    assert plots.parse_number(text) == pytest.approx(value)
+
+
+def test_limits_are_short():
+    shown = [plots.compact(v) for v in (0, -0.1, 8100, -130, 50_000, 1.2e6)]
+    assert shown == ["0", "-0.1", "8100", "-130", "50k", "1.2M"]
+    assert plots.robust_limits([np.linspace(0, 153_600, 1000)]) == (0, 160_000)
+
+
+def test_symbols():
+    assert plots.axis_title("Dfree") == "<i>D</i><sub>free</sub> (a.u.)"
+    assert plots.axis_title("E_A") == "<i>E</i><sub>A</sub>"
+    assert plots.pretty("Fit nD/nA, EDmax and Kd") == (
+        "Fit <i>n</i><sub>D</sub>/<i>n</i><sub>A</sub>, <i>E</i><sub>D,max</sub> and <i>K</i><sub>d</sub>"
+    )
+
+
+def test_stacked_or_side_by_side(ready, qtbot):
+    a, b = ready.fret
+    assert a.x() == b.x() and a.y() < b.y()
+    ready.checks["stacked"].click()
+    qtbot.wait(40)
+    assert a.y() == b.y() and a.x() < b.x() and a.height() <= 0.81 * a.width()
+
+
+def test_finding_files_and_start_page(ready, window):
+    ready.filter.setText("mut")
+    g = ready.tree.groups[0]
+    assert [g.child(i).isHidden() for i in range(3)] == [True, True, False]
+    assert ready.pages.currentIndex() == 1
+    ready.remove(ready.exp.all_files())
+    assert ready.pages.currentIndex() == 0
+
+
+def test_results_have_room_and_the_arrangement_is_kept(ready, qtbot):
+    qtbot.wait(60)
+    docks = {d.windowTitle(): d for d in ready.findChildren(main.QDockWidget)}
+    assert docks["Results and log"].height() > 0.24 * ready.height()
+    ready.resizeDocks([docks["Files"]], [420], Qt.Orientation.Horizontal)
+    qtbot.wait(40)
+    width = docks["Files"].width()
+    ready.unsaved = False
+    ready.close()
+    again = main.MainWindow()
+    qtbot.addWidget(again)
+    again.show()
+    qtbot.wait(60)
+    files = next(d for d in again.findChildren(main.QDockWidget) if d.windowTitle() == "Files")
+    assert files.width() == pytest.approx(width, abs=15) and not again.first_start
+
+
+def test_fit_window(ready, monkeypatch, qtbot):
+    files = ready.exp.constructs
+    d = fitting.FitDialog(ready.exp, files[:1], "Free Fit", ready)
+    qtbot.addWidget(d)
+    d.show()
+    assert not d.held_table.isVisible() and d.held() is None
+    d.modes.button(1).click()
+    assert d.held_table.isVisible() and d.mode == "Kd Only"
+    d.sources.button(2).click()
+    d.balanced.setChecked(True)
+    assert d.options().kd_from == "both" and d.options().balanced_weights
+    seen = []
+
+    def choose(s):
+        s.tick([0, 1, 2])
+        seen.append(s.result_)
+
+    accept(monkeypatch, fitting.SharedPlateauDialog, choose)
+    d.share()
+    s = seen[0]
+    assert s.used == 3 and (s.ea_max, s.ed_max) == pytest.approx((0.4, 0.4), rel=0.1)
+    assert d.held()[files[0].uid] == pytest.approx((s.ea_max, s.ed_max), rel=1e-4)
+    told = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: told.append(a[2]))
+    d.held_table.table.item(0, 1).setText("40")
+    d.accept()
+    assert d.result() == 0 and "at most 1" in told[0]
+
+
+@pytest.fixture
+def days(window, monkeypatch, tmp_path):
+    """The tutorial data, loaded, gated and calibrated through the window."""
+    accept(monkeypatch, dialogs.LoadDialog)
+    window.open_example()
+    assert [e.name for e in window.study.sets] == ["Day 1", "Day 2"]
+    assert window.auto_gate_all() and window.calibrate()
+    return window
+
+
+def test_data_sets_in_the_window(days, monkeypatch, qtbot, tmp_path):
+    a, b = days.study.sets
+    accept(monkeypatch, fitting.FitDialog, lambda d: d.sources.button(2).click())
+    days.fit_all()
+    assert days.table.rowCount() == 12 and not days.table.isColumnHidden(0)
+    want = {"Strong": 3000, "Medium": 12000, "Weak": 40000}
+    for f in days.study.constructs:
+        kd = next(v for k, v in want.items() if k in f.name)
+        assert f.fit.kd == pytest.approx(kd, rel=0.2) and f.fit.quality in ("good", "check")
+    # Constructs of both days on one plot, each with its own calibration
+    pair = [a.constructs[0], b.constructs[0]]
+    days.tree.fill(days.study, pair)
+    days.selection_changed()
+    assert days.exp is a and len(days.fret[0].clouds) == 2
+    days.choose_set(b)
+    assert days.cal_edits["rd1"].value() == b.cal.rd1 != a.cal.rd1
+    days.edit_calibration("rd1", 2.2)
+    assert a.cal.rd1 != 2.2 and days.study.fit_outdated(pair[1]) and not days.study.fit_outdated(pair[0])
+    days.undo()
+    assert not days.study.fit_outdated(pair[1]) and days.redo_action.isEnabled()
+    days.redo()
+    assert b.cal.rd1 == 2.2
+    days.move_files([pair[1]], "Constructs", 0, a)
+    assert a.constructs[0] is pair[1]
+    days.undo()
+    monkeypatch.setattr(main.QInputDialog, "getItem", lambda *_a: ("Day 1", True))
+    days.study.active = b
+    days.copy_calibration()
+    assert b.cal == a.cal and b.cal is not a.cal
+    days.remove_set(b)
+    assert len(days.study.sets) == 1 and days.table.isColumnHidden(0)
+    days.undo()
+    assert len(days.study.sets) == 2
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_a: (str(tmp_path / "r.pdf"), ""))
+    days.export_report()
+    assert (tmp_path / "r.pdf").stat().st_size > 50_000
+    shown = []
+    monkeypatch.setattr(main.Details, "exec", lambda d: shown.append(d))
+    days.tree.fill(days.study, a.constructs[:1])
+    days.show_record()
+    assert shown
+
+
+def test_a_second_folder_becomes_a_data_set(ready, data, monkeypatch):
+    accept(monkeypatch, dialogs.LoadDialog, lambda d: None)
+    assert ready.scan(data)
+    assert len(ready.study.sets) == 2 and len({e.name for e in ready.study.sets}) == 2
+    assert not ready.study.sets[1].cal.ready() and ready.study.sets[0].cal.ready()
+    ready.undo()
+    assert len(ready.study.sets) == 1
+    # A folder of constructs alone joins the present data set
+    rows = [r for r in pipeline.scan_folder(data, ready.exp) if r[1] == "Constructs"]
+    d = dialogs.LoadDialog([("more", rows)], ready.study, ready)
+    assert d.selected()[0][0] is ready.study.sets[0]
+
+
+def test_work_is_recovered_after_a_crash(ready, monkeypatch, tmp_path, qtbot):
+    ready.edit_calibration("rd1", 3.25)
+    ready.keep_copy()
+    copy = ready.recovery.copy
+    assert copy.exists() and recovery.left_behind() == []  # this window is still open
+    ready.recovery.lock.unlock()  # what the end of the program does
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a: QMessageBox.StandardButton.Yes)
+    other = main.MainWindow()
+    qtbot.addWidget(other, before_close_func=lambda w: setattr(w, "unsaved", False))
+    other.offer_recovery()
+    assert other.exp.cal.rd1 == 3.25 and other.unsaved and other.path == ready.path
+    assert not copy.exists() and other.recovery.copy.exists()
+    other.unsaved = False
+    other.close()
+    assert not other.recovery.copy.exists()
+
+
+def test_red_stays_out_of_the_way(ready, window):
+    assert not ready.split_action.isVisible() and all(w.isHidden() for w in ready.red_rows)
+    assert not any("Red" in g.text(0) for g in ready.tree.groups)
+
+
+def test_red_channel_window(window, monkeypatch, tmp_path, qtbot):
+    synth.experiment(tmp_path / "red", red=True, inhibited_by=6000.0, constructs={"Ven-A+Cer-B-1": 5000.0})
+    accept(monkeypatch, dialogs.LoadDialog)
+    window.scan(tmp_path / "red")
+    window.auto_gate_all()
+
+    def use(d):
+        d.channel.setCurrentIndex(d.channel.findData(synth.RED))
+        d.choose()
+        d.keep.setCurrentIndex(1)
+        d.plot.lines[0].setValue(float(red.spread(900)))
+        d.plot.lines[0].sigPositionChangeFinished.emit(d.plot.lines[0])
+
+    window.calibrate()
+    accept(monkeypatch, red.RedDialog, use)
+    window.red_channel()
+    e = window.exp
+    assert e.cal.red_leaks() and e.red_keep == "positive" and e.red_cut == pytest.approx(900, rel=0.01)
+    assert not window.red_rows[0].isHidden() and window.split_action.isVisible()
+    window.tree.fill(window.study, e.constructs)
+    accept(monkeypatch, red.LevelsDialog, lambda d: d.n.setValue(2))
+    window.split_red()
+    assert len(e.constructs) == 3 and len(window.selected()) == 2 and len(window.fret[0].clouds) == 2
+
+
+def test_tutorial(window, qtbot):
+    window.tutorial()
+    assert "Fit" in window._tutorial.findChild(QTextBrowser).toPlainText()
+    window._tutorial.close()

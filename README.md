@@ -1,0 +1,102 @@
+# FlowFRET
+
+Binding curves from flow-cytometry FRET, on Windows and macOS.
+
+FlowFRET reads the FCS files of a three-cube FRET experiment, gates the cells,
+calibrates the instrument from the control samples and fits Kd, EAmax and EDmax
+for every construct. It is a rewrite of a MATLAB program and needs no MATLAB.
+
+![Main window with synthetic demo data](docs/images/main.png)
+
+## Features
+
+- **Whole pipeline in one step.** Load a folder, gate, calibrate, fit. Every step
+  can also be run and checked on its own, and undone.
+- **Several days in one project.** Each data set has its own controls, gates and
+  calibration. Constructs of all sets can be plotted, fitted and exported together.
+- **Large files.** Only the channels in use are read. Big files get a column cache
+  on disk, so events are paged in when needed instead of filling the memory.
+- **FCS 2.0, 3.0, 3.1 and 3.2**, with integer, float and double data.
+- **Gating** with automatic gates that you can drag, redraw and copy to other files.
+- **Calibration** with background, RA1, RD1, RD2, G, F and spurious-FRET correction.
+  Results that no longer match the current gates or calibration are marked.
+- **Fits** with free plateaus, held plateaus or held Kd. Kd comes from the E_D curve,
+  the E_A curve or both. One plateau can be estimated from the files you choose and
+  shared by all.
+- **Warnings.** Every Kd is marked good, check or unreliable, with the reason.
+- **Projects** in one HDF5 file that MATLAB, R and Python can open. It can hold the
+  events too, so an analysis can be handed over as a single file.
+- **Plots** as transparent dots, density colours or contours, each also normalised
+  along X, with contour lines and binned medians on top. Click the number at the end
+  of an axis to change it.
+- **PDF report** with gates, calibration, curves, results and settings in one document.
+- **Export** of figures (PDF, SVG, PNG), result tables and the values of every cell.
+- **Work is not lost.** Unsaved changes are copied every minute and offered again after
+  a crash.
+- **Optional red channel** for experiments with a third protein: bleedthrough correction,
+  red-positive cells only, or curves by red level.
+- **Command line** for unattended analysis of many experiments.
+- **Adaptable.** Channel names, file-name rules, gate axes and limits are settings,
+  not code. New binding models are small plugin files.
+- **Opens MATLAB FlowFRET files:** saved analyses (`.mat`), settings, `.par`, `.gate`
+  and `.ffa`.
+
+## Install
+
+**Program.** Download the zip for your system from the Releases page, unpack it and
+start `FlowFRET`. The programs are not signed, so the first start needs one extra step:
+
+- Windows: *More info*, then *Run anyway*.
+- macOS: right-click the app and choose *Open*. If macOS still refuses, allow it in
+  *System Settings > Privacy & Security*.
+
+**From source** (Python 3.11 or newer):
+
+```
+pip install .
+flowfret
+```
+
+## First analysis
+
+**Help > Tutorial** opens a [ten-minute walk](src/flowfret/gui/tutorial.md) through simulated
+data with known answers. With your own files:
+
+1. Press **Full pipeline** and choose the folder with the FCS files. If it has one
+   subfolder per day, each becomes a data set.
+2. Check the category of each file. They are recognised by name:
+
+   | Category | Sample | Default file name |
+   |---|---|---|
+   | Background | unstained cells | `calib…` with `unst`, `blank` or `bg` |
+   | Donor | donor only | `calib…` with `cer` |
+   | Acceptor | acceptor only | `calib…` with `ven` |
+   | Dimers | donor-acceptor fusions, two or more | `dimer…` |
+   | Spurious FRET | donor and acceptor that do not bind | `calib…` with `sp` |
+   | Constructs | your samples | everything else |
+
+3. Look at the gates. This is the step most worth checking by eye.
+4. Choose how to fit. The results appear in the table and as curves on the plots.
+5. Choose how cells are drawn in the bar above the plots. Limits typed on a plot stay
+   for the files you look at next; **Auto** returns to automatic ones.
+6. Save the project and export figures or tables.
+
+If the channels are not found, open **Settings > Channels** and choose them once.
+
+## Command line
+
+```
+flowfret run FOLDER --figures --cells
+flowfret info FILE.fcs
+flowfret settings --out my-lab.json
+flowfret run FOLDER --settings my-lab.json --gates gates.json
+```
+
+In the Windows download the command-line program is `flowfret-cli.exe`.
+
+## Documentation
+
+- [Methods](docs/methods.md): every equation and rule, and what differs from the MATLAB program
+- [Adapting FlowFRET](docs/adapting.md): settings, profiles, plugins
+- [Project file format](docs/file-format.md)
+- [Development](docs/development.md): tests, comparison with MATLAB, building the programs
