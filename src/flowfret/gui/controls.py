@@ -87,6 +87,8 @@ class FlowLayout(QLayout):
     def _place(self, rect: QRect, dry: bool = False) -> int:
         x, y, line = rect.x(), rect.y(), 0
         for it in self.items:
+            if it.isEmpty():  # hidden
+                continue
             hint = it.sizeHint()
             if x > rect.x() and x + hint.width() > rect.right() + 1:
                 x, y, line = rect.x(), y + line + 5, 0
@@ -268,18 +270,21 @@ class StartPage(QWidget):
         self.open_path = open_path
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 20, 24, 20)
-        lay.addWidget(QLabel("No files loaded. Load a folder with FCS files or open a project. "
-                             "Files and folders can also be dropped here."))  # fmt: skip
-        row = QHBoxLayout()
+        text = QLabel(
+            "No files loaded. Load a folder with FCS files or open a project. "
+            "Files and folders can also be dropped here."
+        )
+        text.setWordWrap(True)
+        lay.addWidget(text)
+        row = FlowLayout(gap=6)
         for text, slot in (("Load folder…", load), ("Open project…", open_project),
                            ("Open example data", example)):  # fmt: skip
             b = QPushButton(text)
             b.clicked.connect(lambda _=False, s=slot: s())
             row.addWidget(b)
-        row.addStretch()
         lay.addLayout(row)
         lay.addSpacing(12)
-        self.recent_title = QLabel("Recent projects (double click to open)")
+        self.recent_title = QLabel("Recent projects (double click to open)", wordWrap=True)
         lay.addWidget(self.recent_title)
         self.recent = QListWidget()
         self.recent.setMaximumSize(760, 190)

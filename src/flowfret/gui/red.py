@@ -195,7 +195,7 @@ class RedDialog(QDialog):
         share = (
             f"; {100 * np.mean(cells >= self.threshold()):.0f}% of gated cells are red" if cells.size else ""
         )
-        self.auto.setText((f"Unstained level: {readable(c.cut_red)}" if c.cut_red else "") + share)
+        self.auto.setText((f"0 = unstained level, {readable(c.cut_red)}" if c.cut_red else "") + share)
 
     def _moved(self, values) -> None:
         self.cut.show_value(max(values[0], 1.0))

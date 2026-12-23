@@ -10,7 +10,6 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
-    QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -22,7 +21,7 @@ from PySide6.QtWidgets import (
 from ..core import export, render
 from ..core.settings import PlotSettings
 from . import theme
-from .controls import choice
+from .controls import FlowLayout, choice
 from .plots import FIT, GRAY, ink, readable
 
 ROLE = Qt.ItemDataRole.UserRole
@@ -114,8 +113,7 @@ class Gallery(QWidget):
         self._todo: list = []
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        row = QHBoxLayout()
-        row.setSpacing(4)
+        row = FlowLayout(gap=10)
         self.filters, group = {}, QButtonGroup(self)
         for key, text in FILTERS:
             b = self.filters[key] = choice(text, "", one_of=True)
@@ -123,7 +121,6 @@ class Gallery(QWidget):
             b.clicked.connect(lambda _=False, k=key: self._filter(k))
             row.addWidget(b)
         self.filters["all"].setChecked(True)
-        row.addStretch()
         sides = QButtonGroup(self)
         self.sides = {}
         for key, text in (("ed", "ED curve"), ("ea", "EA curve")):

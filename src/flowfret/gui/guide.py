@@ -8,7 +8,6 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
-    QHBoxLayout,
     QPushButton,
     QTextBrowser,
     QVBoxLayout,
@@ -16,6 +15,7 @@ from PySide6.QtWidgets import (
 )  # fmt: skip
 
 from ..core.study import Study
+from .controls import FlowLayout
 from .plots import pretty
 
 STEPS = (
@@ -66,16 +66,13 @@ class StepBar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(0)
+        row = FlowLayout(self, gap=2)
         self.buttons: dict[str, QPushButton] = {}
         for key, text, tip in STEPS:
             b = self.buttons[key] = QPushButton(text)
             b.setToolTip(tip)
             b.clicked.connect(lambda _=False, k=key: self.chosen.emit(k))
             row.addWidget(b)
-        row.addStretch()
         self.findings = QPushButton()
         self.findings.setToolTip("Possible problems with the files, controls or detectors")
         self.findings.clicked.connect(self.asked)

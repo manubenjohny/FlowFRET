@@ -73,7 +73,7 @@ from ..core.naming import (
 from ..core.settings import Settings, cache_dir, config_dir
 from ..core.study import Study
 from . import theme
-from .controls import PlotBar, StartPage, choice
+from .controls import FlowLayout, PlotBar, StartPage, choice
 from .dialogs import (
     ExportFigureDialog,
     GFDialog,
@@ -203,6 +203,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.sort_button)
         column.addLayout(row)
         column.addWidget(self.tree)
+        files.setMinimumWidth(230)
         self._dock("Files", files, Qt.DockWidgetArea.LeftDockWidgetArea)
 
         center = QWidget()
@@ -219,15 +220,17 @@ class MainWindow(QMainWindow):
         self.title.setObjectName("heading")
         self.title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.title.setMinimumWidth(50)
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        head.addWidget(self.title, 1)
-        self.color_label = QLabel("Colour by:")
+        lay.addWidget(self.title)
+        head = FlowLayout()
+        self.color_label = QWidget()
+        colors = QHBoxLayout(self.color_label)
+        colors.setContentsMargins(0, 0, 0, 0)
+        colors.addWidget(QLabel("Colour by:"))
         self.color_by = QComboBox()
         self.color_by.setToolTip("What the colours of several files stand for")
         self.color_by.activated.connect(self._draw)
-        for w in (self.color_label, self.color_by):
-            head.addWidget(w)
+        colors.addWidget(self.color_by)
+        head.addWidget(self.color_label)
         self.checks: dict[str, QAbstractButton] = {}
         for key, text, on, tip in (
             ("raw", "Raw plots", True, "Show the three fluorescence plots"),
