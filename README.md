@@ -55,12 +55,18 @@ for every construct. It is a rewrite of a MATLAB program and needs no MATLAB.
 
 ## Install
 
-**Program.** Download the zip for your system from the Releases page, unpack it and
-start `FlowFRET`. The programs are not signed, so the first start needs one extra step:
+Download it from the [Releases page](https://github.com/manubenjohny/FlowFRET/releases/latest):
+
+- **Windows:** open `FlowFRET-Windows-Setup.exe`. It needs no administrator rights and adds FlowFRET to
+  the Start menu. Run a newer one to update; remove it in *Settings > Apps*. Where installing is not
+  allowed, unpack `FlowFRET-Windows.zip` and start `FlowFRET.exe`.
+- **Mac with Apple silicon (M1 or newer):** open `FlowFRET-macOS-Apple-silicon.dmg` and drag FlowFRET
+  onto *Applications*. To update, do the same and choose *Replace*.
+
+The programs are not signed, so the first start needs one extra step:
 
 - Windows: *More info*, then *Run anyway*.
-- macOS: right-click the app and choose *Open*. If macOS still refuses, allow it in
-  *System Settings > Privacy & Security*.
+- macOS: try to open FlowFRET once, then choose *Open Anyway* in *System Settings > Privacy & Security*.
 
 **From source** (Python 3.11 or newer):
 
@@ -106,7 +112,7 @@ flowfret settings --out my-lab.json
 flowfret run FOLDER --settings my-lab.json --gates gates.json
 ```
 
-In the Windows download the command-line program is `flowfret-cli.exe`.
+On Windows the command-line program is `flowfret-cli.exe`, in the folder of FlowFRET.
 
 ## Documentation
 

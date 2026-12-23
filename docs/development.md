@@ -60,5 +60,9 @@ makes `dist/FlowFRET` on Windows or `dist/FlowFRET.app` on macOS. Each system bu
 its own version. To release, set the version in `src/flowfret/__init__.py` and push a tag
 such as `v1.0.0`. GitHub then builds both programs and attaches them to a draft release.
 
+`packaging/windows.iss` makes the Windows setup program with Inno Setup 6, and `packaging/macos_dmg.sh`
+the disk image for macOS. GitHub installs both and starts the installed program before it makes the
+release. `packaging/test_windows_setup.ps1` removes FlowFRET at the end: do not run it where you use it.
+
 The builds are not signed. Signing needs an Apple Developer account and a Windows
 code-signing certificate.
