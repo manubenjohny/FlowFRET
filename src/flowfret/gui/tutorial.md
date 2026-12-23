@@ -30,6 +30,9 @@ Press **Calibrate**. Every day is calibrated from its own controls. Click a file
 a day to see its calibration on the right; **Show values** lists the numbers. *Outdated* means
 that something changed and the step should be recalculated.
 
+The controls then fold into one line, **Controls**, so that the constructs have the room. Click the
+arrow beside it to see them again.
+
 ## 4. Fit
 
 Press **Fit all**. **Fit selected** does the same for the constructs selected in the list.
@@ -47,6 +50,9 @@ The example was made with these values. All plateaus are 0.40.
 | Strong | 3,000 |
 | Medium | 12,000 |
 | Weak | 40,000 |
+
+The table below the plots shows Kd, its range and the number of cells. **All columns** adds Ka, the
+plateaus and how each file was fitted; copied and exported tables always hold everything.
 
 ## 5. Check before you believe
 

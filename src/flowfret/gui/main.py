@@ -101,6 +101,7 @@ from .plots import (
     SymbolHeader,
     pretty,
     ramp,
+    range_text,
     readable,
     robust_limits,
     series,
@@ -139,6 +140,8 @@ CAL_FIELDS = (
 STATUS = {"": "", "done": "done", "stale": "outdated"}
 # Columns of the results that are shown only when they say something
 OPTIONAL = {"Data_set", "Kd_total_lo", "Kd_total_hi", "nD_nA", "Outdated"}
+RANGE = "95% range"  # low and high in one column, on the screen only
+SHORT = {"Data_set", "File", "Kd", RANGE, "Cells", "Outdated"}  # the rest shows with "All columns"
 
 
 class MainWindow(QMainWindow):
@@ -315,6 +318,12 @@ class MainWindow(QMainWindow):
         tabs = QTabWidget()
         tabs.addTab(self.table, "Results")
         tabs.addTab(self.log, "Log")
+        self.all_columns = toggle("All columns", "Also Ka, plateaus and how each file was fitted. "
+                                  "Copied and exported tables always hold every column")  # fmt: skip
+        self.all_columns.setChecked(bool(self.state.get("all_columns")))
+        self.all_columns.toggled.connect(self._show_columns)
+        tabs.setCornerWidget(self.all_columns)
+        tabs.currentChanged.connect(lambda k: self.all_columns.setVisible(k == 0))
         self.tabs = tabs
         self._dock("Results and log", tabs, Qt.DockWidgetArea.BottomDockWidgetArea)
         # The parameters use the full height, the results the width of the files and plots
@@ -768,6 +777,12 @@ class MainWindow(QMainWindow):
 
     def _fill_table(self) -> None:
         header, rows = export.summary(self.study, self.study.constructs)
+        at = header.index("Kd")
+        for f, row in zip(self.study.constructs, rows, strict=True):
+            if f.fit.undetected:
+                row[at] = f"> {readable(f.fit.ci[0][0])}"
+            row.insert(at + 1, range_text(f.fit))
+        header.insert(at + 1, RANGE)
         self.table.setColumnCount(len(header))
         self.table.setHorizontalHeaderLabels(header)
         self.table.setRowCount(len(rows))
@@ -776,18 +791,28 @@ class MainWindow(QMainWindow):
                 text = v if isinstance(v, str) else ("" if v != v else readable(v))
                 if header[c] == "Cells" and text:
                     text = f"{int(v):,}"
-                it = read_only(text, not isinstance(v, str))
+                it = read_only(text, not isinstance(v, str) or header[c] in ("Kd", RANGE))
                 self.table.setItem(r, c, it)
         plain = {"nD_nA": 1.0, "Data_set": rows[0][0] if rows and not self.study.many else None}
         for c, name in enumerate(header):
             blank = all(row[c] in ("", plain.get(name)) or row[c] != row[c] for row in rows)
-            self.table.setColumnHidden(c, blank and name in OPTIONAL)
-        shape = [len(rows), self.study.many, sum(bool(row[header.index("Kd")]) for row in rows)]
+            extra = name == RANGE if self.all_columns.isChecked() else name not in SHORT
+            self.table.setColumnHidden(c, extra or (blank and name in OPTIONAL))
+        shape = [
+            len(rows),
+            self.study.many,
+            self.all_columns.isChecked(),
+            sum(bool(row[header.index("Kd")]) for row in rows),
+        ]
         if self.table.property("shape") != shape:  # widths set by hand stay until rows or fits are added
             self.table.setProperty("shape", shape)
             self.table.resizeColumnsToContents()
             for c in range(len(header)):
                 self.table.setColumnWidth(c, min(self.table.columnWidth(c) + 8, 420))
+
+    def _show_columns(self, every: bool) -> None:
+        self.state["all_columns"] = every
+        self._fill_table()
 
     def _show_row(self, row: int) -> None:
         self.tree.fill(self.study, [self.study.constructs[row]])
@@ -1214,7 +1239,7 @@ class MainWindow(QMainWindow):
             if self.study.many:
                 m.addAction("Remove data set", lambda: self.remove_set(exp))
             m.addSeparator()
-        category = category if isinstance(category, str) else CONSTRUCTS
+        category = category if category in CATEGORIES else CONSTRUCTS
         order = m.addMenu(f"Sort {category.replace('_', ' ')}")
         for mode, text in SORT_MODES.items():
             if mode != "none":
@@ -1259,7 +1284,7 @@ class MainWindow(QMainWindow):
 
     def _sort_column(self, column: int) -> None:
         name = self.table.horizontalHeaderItem(column).text()
-        key = {"File": "name", "Cells": "cells"}.get(name, name)
+        key = {"File": "name", "Cells": "cells", RANGE: "range"}.get(name, name)
         key = "kd" if name.startswith(("Kd", "Ka")) else key
         if key in samples.SORTS or key in samples.fields(self.study.constructs):
             self.sort_constructs(key)

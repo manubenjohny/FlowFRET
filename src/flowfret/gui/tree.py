@@ -1,4 +1,4 @@
-"""File list: one group per category, inside its data set when there are several."""
+"""File list: constructs, and the controls in a group that folds once they are used."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from ..core.study import Study
 from .plots import SymbolHeader, range_text, readable
 
 ROLE = Qt.ItemDataRole.UserRole  # a DataFile, or the category of a group
+CONTROLS = "controls"  # stands for the group of all control categories
 SET = ROLE + 1  # the data set a group or data-set row stands for
 
 
@@ -39,11 +40,12 @@ class FileTree(QTreeWidget):
         self.header().resizeSection(3, 100)
         self.setMinimumWidth(340)  # the names stay readable
         self.groups: list[QTreeWidgetItem] = []
-        self._folded: set[tuple] = set()
+        self._controls: list[QTreeWidgetItem] = []
+        self._open: dict[tuple, bool] = {}  # opened or folded by hand
         self._filter = ""
         self.itemClicked.connect(self._clicked)
-        self.itemCollapsed.connect(lambda it: self._folded.add(self._key(it)))
-        self.itemExpanded.connect(lambda it: self._folded.discard(self._key(it)))
+        self.itemCollapsed.connect(lambda it: self._open.update({self._key(it): False}))
+        self.itemExpanded.connect(lambda it: self._open.update({self._key(it): True}))
 
     @staticmethod
     def _key(it) -> tuple:
@@ -59,13 +61,14 @@ class FileTree(QTreeWidget):
         g.setFirstColumnSpanned(True)
         g.setData(0, SET, exp)
         flags = Qt.ItemFlag.ItemIsEnabled
-        g.setFlags(flags | Qt.ItemFlag.ItemIsDropEnabled if category else flags)
+        drop = category and category != CONTROLS
+        g.setFlags(flags | Qt.ItemFlag.ItemIsDropEnabled if drop else flags)
         font = g.font(0)
         font.setBold(True)
         if category is None:
             font.setPointSizeF(font.pointSizeF() * 1.08)
         g.setFont(0, font)
-        g.setExpanded(self._key(g) not in self._folded)
+        g.setExpanded(self._open.get(self._key(g), True))
         return g
 
     def fill(self, study: Study, select: list[DataFile] | None = None) -> None:
@@ -74,16 +77,20 @@ class FileTree(QTreeWidget):
         top = self.verticalScrollBar().value()
         self.blockSignals(True)
         self.clear()
-        self.groups = []
+        self.groups, self._controls = [], []
         first = None
         for exp in study.sets:
-            parent = self
+            parent, box = self, None
             if len(study.sets) > 1 or (exp.name and exp.all_files()):
                 parent = self._heading(self, exp.name, exp, None)
             for c in CATEGORIES:
                 files = exp.files[c]
                 if c == RED_ONLY and not files and "RED" not in study.settings.channels.explicit:
                     continue
+                if c != CONSTRUCTS and box is None:
+                    n = sum(len(v) for k, v in exp.files.items() if k != CONSTRUCTS)
+                    parent = box = self._heading(parent, f"Controls ({n})", exp, CONTROLS)
+                    self._controls.append(box)
                 g = self._heading(parent, f"{c.replace('_', ' ')} ({len(files)})", exp, c)
                 self.groups.append(g)
                 skip = shared_start([f.name for f in files])
@@ -116,8 +123,22 @@ class FileTree(QTreeWidget):
             for i in range(g.childCount()):
                 name = g.child(i).data(0, ROLE).name.lower()
                 g.child(i).setHidden(not all(w in name for w in words))
+        self._fold()
+
+    def _fold(self) -> None:
+        """Calibrated controls are folded away, unless they were opened by hand, one of their
+        files is selected or the search finds one."""
+        self.blockSignals(True)
+        for box in self._controls:
+            groups = [box.child(k) for k in range(box.childCount())]
+            files = [g.child(i) for g in groups for i in range(g.childCount())]
+            needed = any(it.isSelected() or (self._filter.strip() and not it.isHidden()) for it in files)
+            usual = self._open.get(self._key(box), not box.data(0, SET).cal.ready())
+            box.setExpanded(needed or usual)
+        self.blockSignals(False)
 
     def show_values(self, study: Study) -> None:
+        self._fold()
         for g in self.groups:
             exp, c = g.data(0, SET), g.data(0, ROLE)
             for i in range(g.childCount()):
@@ -176,7 +197,7 @@ class FileTree(QTreeWidget):
         ev.accept()
         if target is None:
             return
-        if target.data(0, SET) is not None and target.data(0, ROLE) is None:
+        if target.data(0, SET) is not None and target.data(0, ROLE) in (None, CONTROLS):
             return
         if target.data(0, SET) is not None:  # a category
             self.moved.emit(self.files(), target.data(0, ROLE), -1, target.data(0, SET))

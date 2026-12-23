@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, Q
 import synth
 from flowfret.core import pipeline, project, render
 from flowfret.core.experiment import Cancelled
+from flowfret.core.fitting import NONE_NOTE
 from flowfret.core.study import Study
 from flowfret.gui import dialogs, fitting, forms, gating, jobs, main, plots, recovery, red
 from flowfret.gui.plots import Cloud, CloudPlot
@@ -670,6 +671,50 @@ def test_sorting_constructs_by_button_and_header(ready):
     assert "Name (ascending)" in [a.text() for a in ready.sort_menu.actions()]
     ready.undo()
     assert [f.fit.kd for f in ready.study.constructs] == kds[::-1]
+
+
+def test_the_results_table_is_short(ready, tmp_path):
+    t = ready.table
+    column = {t.horizontalHeaderItem(c).text(): c for c in range(t.columnCount())}
+    shown = lambda: [k for k, c in column.items() if not t.isColumnHidden(c)]  # noqa: E731
+    assert shown() == ["File", "Kd", "95% range", "Cells"]
+    f = ready.study.constructs[0]
+    assert t.item(0, column["95% range"]).text() == plots.range_text(f.fit)
+    ready.all_columns.click()
+    assert {"Ka", "Kd_lo", "EAmax", "Fit"} <= set(shown()) and "95% range" not in shown()
+    ready.all_columns.click()
+    assert len(shown()) == 4
+    t.horizontalHeader().sectionClicked.emit(column["95% range"])
+    assert ready.order[0] == "range"
+    ready.copy_table()  # copies and exports hold everything
+    header = QApplication.clipboard().text().splitlines()[0].split("\t")
+    assert {"Ka", "Kd_lo", "EDmax", "Options"} <= set(header) and "95% range" not in header
+    f.fit = type(f.fit)(kd=2e5, ci=((1.5e5, np.inf), (0, 1), (0, 1)), ka_ci=(-1e-6, 6e-6), note=NONE_NOTE)
+    ready.refresh()
+    row = ready.study.constructs.index(f)
+    assert t.item(row, column["Kd"]).text() == "> 150,000" and not t.item(row, column["95% range"]).text()
+
+
+def test_controls_fold_once_they_are_used(window, data, monkeypatch):
+    accept(monkeypatch, dialogs.LoadDialog)
+    window.scan(data)
+    tree = window.tree
+    box = lambda: tree._controls[0]  # noqa: E731
+    assert box().text(0) == "Controls (7)" and box().isExpanded()  # to be looked at first
+    assert window.auto_gate_all() and window.calibrate()
+    assert not box().isExpanded()
+    dimer = window.exp.files["Dimers"][0]
+    tree.fill(window.study, [dimer])  # a selected control stays in sight
+    assert box().isExpanded() and tree.files() == [dimer]
+    tree.fill(window.study, window.exp.constructs[:1])
+    assert not box().isExpanded()
+    tree.set_filter("dimers")
+    assert box().isExpanded()
+    tree.set_filter("")
+    assert not box().isExpanded()
+    box().setExpanded(True)  # by hand: stays open
+    window.refresh_all()
+    assert box().isExpanded()
 
 
 def test_only_kd_and_its_range_are_shown(ready):
