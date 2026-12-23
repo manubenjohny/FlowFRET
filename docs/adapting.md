@@ -66,7 +66,7 @@ pipeline.auto_gate_all(exp)
 pipeline.calibrate(exp)
 pipeline.fit_all(exp, FREE)
 for f in exp.constructs:
-    print(f.name, f.fit.kd, f.fit.quality)
+    print(f.name, f.fit.kd, f.fit.ka, f.fit.verdict)
 ```
 
 `flowfret.core.study.Study` holds several data sets. The fit, export, report and project functions

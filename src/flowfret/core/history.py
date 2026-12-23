@@ -34,7 +34,8 @@ def take(study: Study) -> Snapshot:
     for e in study.sets:
         files = {
             c: [
-                (f, list(f.gates), copy.copy(f.fit), copy.copy(f.region), f.fit_signature) for f in e.files[c]
+                (f, list(f.gates), copy.copy(f.fit), copy.copy(f.region), f.fit_signature, dict(f.labels))
+                for f in e.files[c]
             ]
             for c in CATEGORIES
         }
@@ -45,8 +46,8 @@ def take(study: Study) -> Snapshot:
         )
         plain.append((id(e), flags, astuple(e.cal), astuple(e.limits), e.status, [
             (c, id(f), [poly(g) for g in gates], fit.kd, fit.ea_max, fit.ed_max, fit.n, fit.mode, fit.options,
-             fit.note, poly(fit.ci), poly(region.ea), poly(region.ed), signature)
-            for c, rows in files.items() for f, gates, fit, region, signature in rows
+             fit.note, poly(fit.ci), poly(fit.kd_total), poly(region.ea), poly(region.ed), signature, labels)
+            for c, rows in files.items() for f, gates, fit, region, signature, labels in rows
         ]))  # fmt: skip
     key = hashlib.sha256(pickle.dumps(plain)).hexdigest()
     return Snapshot(copy.deepcopy(study.settings), study.active, sets, key)
@@ -66,10 +67,10 @@ def put_back(study: Study, snap: Snapshot) -> None:
         e.spurious_report = report
         for c, rows in files.items():
             e.files[c] = [r[0] for r in rows]
-            for f, gates, fit, region, signature in rows:
+            for f, gates, fit, region, signature, labels in rows:
                 same = len(gates) == len(f.gates) and all(a is b for a, b in zip(gates, f.gates, strict=True))
                 f.category, f.gates, f.fit, f.region = c, list(gates), copy.copy(fit), copy.copy(region)
-                f.fit_signature = signature
+                f.fit_signature, f.labels = signature, dict(labels)
                 if not same:
                     e.apply_gates(f)
 

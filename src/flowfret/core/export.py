@@ -4,51 +4,73 @@ from __future__ import annotations
 
 import csv
 import math
+import os
 from collections.abc import Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
 
-from . import render
+from . import render, samples
 from .binding import MODELS
 from .experiment import DataFile, Experiment
+from .fitting import FitResult
 from .fret import CELL_COLUMNS, RED_FIELDS
 from .settings import PlotSettings
 from .study import Study
 
 SUMMARY = (
-    "Data_set", "File", "Kd", "Kd_lo", "Kd_hi", "EAmax", "EAmax_lo", "EAmax_hi", "EDmax", "EDmax_lo",
-    "EDmax_hi", "nD_nA", "Cells", "Fit", "Model", "Options", "Quality", "Outdated", "Note",
+    "Data_set", "File", "Kd", "Kd_lo", "Kd_hi", "Ka", "Ka_lo", "Ka_hi", "Kd_total_lo", "Kd_total_hi",
+    "EAmax", "EAmax_lo", "EAmax_hi", "EDmax", "EDmax_lo", "EDmax_hi", "nD_nA", "Cells", "Fit", "Model",
+    "Options", "Quality", "Outdated", "Note",
 )  # fmt: skip
 
 
 def summary(exp: Study | Experiment, files: Sequence[DataFile]) -> tuple[list[str], list[list]]:
-    """One row per file. Values are numbers or text; unknown numbers are NaN."""
+    """One row per file. Values are numbers or text; unknown numbers are NaN.
+
+    Without detectable binding Kd is unknown and Kd_lo is the value it must exceed.
+    The labels of the sample table follow the file name.
+    """
     rows = []
+    labels = samples.fields(files)
     for f in files:
         r = f.fit
         cells = exp.n_cells(f) if f.events is not None and exp.ready(f) else math.nan
         values = []
-        for v, ci in zip((r.kd, r.ea_max, r.ed_max), r.ci, strict=True):
+        kd = math.nan if r.undetected else float(r.kd)
+        for v, ci in zip((kd, r.ea_max, r.ed_max), r.ci, strict=True):
             values += [float(v), float(ci[0]), float(ci[1])]
+        values[3:3] = [r.ka, *map(float, r.ka_ci), *map(float, r.kd_total)]
         outdated = "yes" if exp.fit_outdated(f) else ""
         rows.append(
             [
                 exp.set_name(f),
                 f.name,
+                *(f.labels.get(k, "") for k in labels),
                 *values,
                 r.n,
                 cells,
                 r.mode,
                 r.model,
                 r.options,
-                r.quality,
+                r.verdict,
                 outdated,
                 r.note,
             ]
         )
-    return list(SUMMARY), rows
+    return [*SUMMARY[:2], *labels, *SUMMARY[2:]], rows
+
+
+def scientific(v: float) -> str:
+    """1.25e-05 as people write it."""
+    if not np.isfinite(v):
+        return ""
+    if v == 0 or 0.01 <= abs(v) < 1e4:
+        return f"{v:.3g}"
+    digits, power = f"{v:.2e}".split("e")
+    raised = str(int(power)).translate(str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"))
+    return f"{digits} × 10{raised}"
 
 
 def cell_text(v) -> str:
@@ -165,9 +187,8 @@ def binned(x, y, kd) -> tuple[np.ndarray, np.ndarray]:
     return tuple(np.array(pts).T) if pts else (np.empty(0), np.empty(0))
 
 
-def fit_curve(f: DataFile, side: str, x: np.ndarray) -> np.ndarray | None:
-    """The fitted curve of a file against free partner, or None without a fit."""
-    r = f.fit
+def fit_curve(r: FitResult, side: str, x: np.ndarray) -> np.ndarray | None:
+    """A fitted curve against free partner, or None without a fit."""
     top = r.ea_max if side == "ea" else r.ed_max
     if not (r.kd > 0 and top > 0):
         return None
@@ -202,7 +223,7 @@ def draw(ax, exp, f: DataFile, side: str, style: str, xlim, ylim, dpi: float = D
         with np.errstate(all="ignore"):
             ax.plot(scaled(mx), my, "o", ms=3, mfc="#ffffff", mec="#191919", mew=0.8)
     grid = np.linspace(xlim[0] if look.log_x else max(xlim[0], 0), xlim[1], 500)
-    ys = fit_curve(f, side, 10**grid if look.log_x else grid)
+    ys = fit_curve(f.fit, side, 10**grid if look.log_x else grid)
     if ys is not None:
         ax.plot(grid, ys, color=FIT_COLOR, lw=1.5)
     ax.set(xlim=xlim, ylim=ylim)
@@ -239,6 +260,16 @@ def _grid(cols: int, rows: int, title: str = ""):
 def short(name: str, limit: int = 34) -> str:
     """Keep both ends of a long name: replicates differ at the end."""
     return name if len(name) <= limit else f"{name[: limit // 2 - 1]}…{name[-(limit // 2) :]}"
+
+
+def shared_start(names: list[str]) -> int:
+    """Length of a long beginning that all names have, up to a separator. Lists leave it
+    out, because the part that tells the files apart would not fit."""
+    if len(names) < 2:
+        return 0
+    start = os.path.commonprefix(names)
+    cut = max(start.rfind(c) for c in "-_ ") + 1
+    return cut if cut >= 10 and all(len(n) > cut for n in names) else 0
 
 
 def figure_file(exp, f: DataFile, style: str, xlim, ylim):

@@ -63,6 +63,7 @@ class DataFile:
     mask: np.ndarray | None = None  # events inside the gates; None = all
     red_range: tuple | None = None  # (low, high) of a red level; None on a side = open
     tag: str = ""  # tells a red level from the file it was taken from
+    labels: dict[str, str] = field(default_factory=dict)  # construct, treatment, time, ...
 
     @property
     def name(self) -> str:
@@ -301,15 +302,16 @@ class Experiment:
                 self.status[s] = "stale"
 
 
-def parallel(fn, items: list, progress: Progress, verb: str):
+def parallel(fn, items: list, progress: Progress, verb: str, threads: int = 8):
     """Run ``fn`` over items on a few threads; yields (index, result or exception).
 
     NumPy releases the interpreter lock, so threads speed this up without
-    copying event data between processes.
+    copying event data between processes. Many short steps are faster on one thread: they
+    hold the lock most of the time.
     """
     if not items:
         return
-    workers = min(8, os.cpu_count() or 1, len(items))
+    workers = min(threads, os.cpu_count() or 1, len(items))
     with ThreadPoolExecutor(workers) as pool:
         futures = {pool.submit(fn, it): i for i, it in enumerate(items)}
         try:

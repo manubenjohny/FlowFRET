@@ -62,6 +62,12 @@ def series(n: int) -> list[str]:
     return [hues[i % len(hues)] for i in range(n)]
 
 
+def ramp(n: int) -> list[str]:
+    """One hue from light to dark for values with an order, such as times."""
+    hues = render.BLUES[::-1] if dark() else render.BLUES
+    return [hues[round(i * (len(hues) - 1) / max(n - 1, 1))] for i in range(n)]
+
+
 @dataclass
 class Cloud:
     x: np.ndarray
@@ -127,9 +133,9 @@ class CloudPlot(pg.PlotWidget):
         for w in (*self._limit_edits, self.auto_button, self.keep_button):
             w.setStyleSheet(
                 f"QLineEdit {{ background: {surface()}; color: {ink()}; border: 1px solid transparent;"
-                " border-radius: 3px; padding: 0 1px; }"
+                " padding: 0 1px; }"
                 f"QToolButton {{ background: {surface()}; color: {ACCENT}; border: 1px solid {GRAY};"
-                " border-radius: 4px; padding: 1px 7px; }"
+                " padding: 1px 6px; }"
                 f"QLineEdit:hover, QLineEdit:focus, QToolButton:hover {{ border-color: {ACCENT}; }}"
             )
         for side, text in zip(("bottom", "left"), self.names, strict=True):
@@ -301,7 +307,7 @@ class CloudPlot(pg.PlotWidget):
             if e.side == 0:
                 e.setGeometry(r.right() - w + 8 if e.end else r.left() - w // 2, r.bottom() + 2, w, h)
             else:
-                e.setGeometry(r.left() - w - 5, r.top() - h // 2 if e.end else r.bottom() - h + 3, w, h)
+                e.setGeometry(r.left() - w - 5, r.top() - h // 2 if e.end else r.bottom() - h // 2, w, h)
         fixed, moved = any(self.locked), any(self._moved())
         self.auto_button.setVisible((fixed or moved) and bool(self.clouds))
         self.keep_button.setVisible(moved and not fixed and bool(self.clouds))
@@ -441,7 +447,7 @@ class CloudPlot(pg.PlotWidget):
 SYMBOLS = {
     "E_A": ("E", "A"), "E_D": ("E", "D"), "EAmax": ("E", "A,max"), "EDmax": ("E", "D,max"),
     "Dfree": ("D", "free"), "Afree": ("A", "free"), "ND": ("N", "D"), "NA": ("N", "A"),
-    "Kd": ("K", "d"), "RA1": ("R", "A1"), "RD1": ("R", "D1"), "RD2": ("R", "D2"),
+    "Kd": ("K", "d"), "Ka": ("K", "a"), "RA1": ("R", "A1"), "RD1": ("R", "D1"), "RD2": ("R", "D2"),
     "nD": ("n", "D"), "nA": ("n", "A"),
 }  # fmt: skip
 

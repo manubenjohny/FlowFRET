@@ -81,6 +81,9 @@ The 95% intervals describe the scatter between cells within one
 file. They do not include the difference between replicates or the calibration error, so
 they are usually far too narrow to compare constructs. Use replicate samples for that.
 
+*Analysis > Add calibration error to the Kd ranges* widens them by the second of these; see
+[below](#calibration-error).
+
 If the cells cover only the start of the curve, Kd and plateau cannot be told apart, and
 only their ratio is well determined. Hold the plateaus (*Kd Only*) in that case.
 
@@ -107,9 +110,50 @@ Typical error of Kd in simulated files of 250 cells that cover only the start of
 | Shared plateau from the files that reach furthest | 1.07 to 1.2-fold |
 | Correct plateaus held | 1.05 to 1.1-fold |
 
+### Weak binding and Ka
+
+`Ka = 1/Kd`, in the inverse of the same arbitrary unit. For weak binding the bound share is about
+`Ka · Dfree` or `Ka · Afree`, so the scatter of the cells gives a symmetric error of Ka, which can include
+zero. Kd has no upper end then and looks far more uncertain than the measurement is.
+
+If less than a quarter would be bound at the highest concentrations of the file, FlowFRET fits Ka
+directly, with these differences:
+
+- The plateaus are held, because such a file cannot show them. A free fit takes the typical
+  plateaus of the other constructs of the analysis, or the default Emax if there are none. The
+  note below the Kd says which values were assumed.
+- Every cell counts by the precision of its E, also cells with E_D below zero. Leaving those out,
+  as the ordinary fit does, makes a pair that does not bind look like a weak binder.
+
+If the interval of Ka includes zero, the result is **no binding**. The Kd shown is then the lower
+limit of its interval, and the Kd column of exported tables is empty while *Kd_lo* and *Ka_hi* hold
+the limits.
+
+Ka depends on the assumed plateau: with weak binding only the product Ka · Emax is measured. No
+FRET also does not prove that nothing binds; the fluorophores may be too far apart or turned
+the wrong way.
+
+In simulations with the right plateaus held (20 files for each case), Ka from 1,000 cells was on
+average within 5% of the true value from Kd 5,000 to 1,000,000, and 58 of 60 files without binding
+were reported as such. The 95% interval of Ka held the true value in 75 to 100% of the files with
+weak or no binding. For stronger binding the ordinary fit is used, whose interval is too narrow
+when there are many cells: with 1,000 cells it held the true value in 20 to 65% of the files,
+although the values were only a few percent off.
+
+### Calibration error
+
+The calibration of the data set is made again in other, equally sensible ways: each control file
+left out in turn (if there are at least two, or three dimers), the other centre of the dimers,
+another trimming of the background, and RD1 from the donor control alone. Every file is fitted
+again with each. The changes of log Kd are added to the interval of the fit as independent
+errors, and the largest source is named. The Kd itself stays.
+
+With one file per control, differences between preparations cannot be seen. The log says which
+controls this concerns.
+
 ### Quality of a fit
 
-| Mark | Width of the 95% interval of Kd | Kd from E_A against Kd from E_D |
+| Word | Width of the 95% interval of Kd | Kd from E_A against Kd from E_D |
 |---|---|---|
 | good | up to 1.5-fold | within 1.25-fold |
 | check | up to 3-fold | within 2-fold |
@@ -118,10 +162,34 @@ Typical error of Kd in simulated files of 250 cells that cover only the start of
 The worse of the two counts. A Kd is also unreliable if a plateau lies above 1 or the fit
 reports another problem. These two signs separated right from wrong fits best in
 simulations; the number of cells and the range alone said little. In 1,800 simulated free fits,
-Kd was wrong by more than 1.5-fold in 2% of those marked good, 28% of check and 78% of unreliable.
+Kd was wrong by more than 1.5-fold in 2% of those called good, 27% of check and 58% of unreliable.
 
-The marks cannot see a wrong held plateau, a wrong calibration or the difference between
+*Weak* and *no binding* replace these words when little is bound ([above](#weak-binding-and-ka)).
+Then the assumed plateau matters: Kd was wrong by more than 1.5-fold in 54% of the weak results of
+free fits, where a default Emax was assumed, but in 1% with the right plateaus held.
+
+These words cannot see a wrong held plateau, a wrong calibration or the difference between
 replicates.
+
+## Trying other values
+
+The sliders change Kd and the plateaus of one construct. For every Kd, free donor and acceptor
+are calculated again from N_D and N_A, as in a fit, so the cells shift along X. *Misfit* is the
+mean weighted squared distance of the cells from both curves, with outliers limited, relative to
+that of the stored fit. *Use* stores the values, marked as typed.
+
+## Calibration over time
+
+One point per data set for G, F, RD1 and RA1. The band is 15% around the median. A value outside is
+worth a look; it is no proof of a mistake, because a changed detector setting changes these
+numbers as well.
+
+## Experiment planner
+
+It simulates files with the concentrations and the scatter of E of a file you choose, for several
+cell numbers and expression levels, and fits them. The table shows the typical error of Kd as a
+factor: two of three simulated files are closer to the true value. Differences between
+replicates and errors of the calibration come on top.
 
 ## Red channel (optional)
 

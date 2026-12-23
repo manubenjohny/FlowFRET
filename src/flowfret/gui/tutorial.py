@@ -18,7 +18,6 @@ class Tutorial(QDialog):
         lay.addWidget(text)
         row = QHBoxLayout()
         example = QPushButton("Open example data")
-        example.setObjectName("primary")
         example.setAutoDefault(False)
         example.clicked.connect(lambda: main.open_example())
         close = QPushButton("Close")

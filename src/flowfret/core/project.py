@@ -26,7 +26,7 @@ import h5py
 import numpy as np
 
 from .. import __version__
-from . import gating, legacy
+from . import gating, legacy, samples
 from .experiment import STEPS, DataFile, Experiment, Progress, no_progress, parallel
 from .fitting import FitResult
 from .fret import Calibration, FitRegion, MaskLimits
@@ -36,6 +36,7 @@ from .store import Events
 from .study import Study
 
 FORMAT, VERSION = "FlowFRET project", 2
+RANGES = ("ka_ci", "kd_total", "ka_total")  # pairs of a fit result
 CHUNK = 1 << 18
 WORKERS = min(8, os.cpu_count() or 1)
 
@@ -50,7 +51,10 @@ def _poly(p):
 
 def _file_state(f: DataFile, folder: Path) -> dict:
     fit = asdict(f.fit)
-    fit["ci"] = [[float(v) if np.isfinite(v) else None for v in row] for row in f.fit.ci]
+    plain = lambda a: [float(v) if np.isfinite(v) else None for v in a]  # noqa: E731
+    fit["ci"] = [plain(row) for row in f.fit.ci]
+    for k in RANGES:
+        fit[k] = plain(fit[k])
     for k in ("kd", "ea_max", "ed_max", "plateau_effect"):
         fit[k] = fit[k] if np.isfinite(fit[k]) else None
     try:
@@ -69,6 +73,7 @@ def _file_state(f: DataFile, folder: Path) -> dict:
         "fit_signature": f.fit_signature,
         "red_range": f.red_range,
         "tag": f.tag,
+        "labels": f.labels,
     }
 
 
@@ -120,7 +125,9 @@ def save(
             for k, name in enumerate(header):
                 col = [r[k] for r in rows]
                 is_text = any(isinstance(v, str) for v in col)
-                h.create_dataset(f"results/{name}", data=col, dtype=text if is_text else "f8")
+                h.create_dataset(
+                    f"results/{name.replace('/', '_')}", data=col, dtype=text if is_text else "f8"
+                )
             with ThreadPoolExecutor(WORKERS) as pool:
                 for k, f in enumerate(keep):
                     progress(k / len(keep), f"Storing events of {f.name}")
@@ -240,6 +247,8 @@ def _fit(d: dict) -> FitResult:
     d["ci"] = np.array([[np.nan if v is None else v for v in row] for row in d.get("ci") or []], float)
     if d["ci"].shape != (3, 2):
         d["ci"] = np.full((3, 2), np.nan)
+    for k in RANGES:
+        d[k] = np.array([np.nan if v is None else v for v in d.get(k) or (None, None)], float)
     known = {k: v for k, v in d.items() if k in FitResult.__dataclass_fields__}
     return FitResult(**{k: (np.nan if v is None else v) for k, v in known.items()})
 
@@ -325,6 +334,7 @@ def load(path: str | Path, user: Settings | None = None, say=None, progress: Pro
             FitRegion(*(gating.as_polygon(rec["region"][k]) for k in ("ea", "ed"))),
             rec["fit_signature"], rec["uid"],
             red_range=tuple(rec["red_range"]) if rec.get("red_range") else None, tag=rec.get("tag", ""),
+            labels=dict(rec.get("labels", {})),
         )  # fmt: skip
         exp.files[f.category].append(f)
     for _, res in parallel(study.sets[0].apply_gates, study.all_files(), no_progress, "Gating"):
@@ -337,6 +347,7 @@ def load(path: str | Path, user: Settings | None = None, say=None, progress: Pro
         exp.status = {s: d["status"].get(s, "") for s in STEPS}
         if red := d.get("red"):
             exp.red_keep, exp.red_cut, exp.red_on = red["keep"], red["cut"], red["on"]
+        samples.fill_in(exp.constructs)  # projects of earlier versions have no labels
     progress(1.0, "Opened")
     return study
 

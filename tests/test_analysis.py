@@ -106,7 +106,7 @@ def test_stoichiometric_model(n):
 
 def test_non_binder_and_too_few_cells():
     r = fit_cells(cells(emax=0.0), FREE, FitSettings())
-    assert "non-binder" in r.note
+    assert r.undetected and r.verdict == "no binding" and r.ka_ci[0] <= 0 < r.ka_ci[1]
     with pytest.raises(FitError, match="cells to fit"):
         fit_cells(cells(size=3), FREE, FitSettings())
 
@@ -280,3 +280,46 @@ def test_quality_tells_good_from_doubtful_fits():
     r = fit_cells(cells(), KD_ONLY, FitSettings(), 0, 0.4, 0.4)
     assert r.quality == "good" and r.plateau_effect > 0.1
     assert fit_cells(cells(), EMAX_ONLY, FitSettings(), 5000).quality == ""
+
+
+def flat(kd, seed, size=250, noise=0.03):
+    """Cells of a weak binder or, for kd = 0, of a pair that does not bind."""
+    rng = np.random.default_rng(seed)
+    nd, na = np.exp(rng.normal(9.2, 1.0, (2, size)))
+    fd, fa = MODELS["1:1"].fractions(nd, na, kd or 1e15, 1.0)
+    ed, ea = (0.4 * f + rng.normal(0, noise, size) for f in (fd, fa))
+    return Cells(np.arange(size), nd, na, nd, ea, ed, nd, na, *free_concentrations(nd, na, kd or 1e15))
+
+
+def test_no_binding_is_a_result_and_not_a_bad_fit():
+    none = [fit_cells(flat(0, i), KD_ONLY, FitSettings(), 0, 0.4, 0.4) for i in range(10)]
+    assert sum(r.undetected and r.verdict == "no binding" for r in none) >= 8
+    assert all(r.ka_ci[1] < 1 / 150_000 for r in none)  # an upper limit of Ka
+    weak = [fit_cells(flat(3e5, i), KD_ONLY, FitSettings(), 0, 0.4, 0.4) for i in range(10)]
+    assert sum(r.verdict == "weak" for r in weak) >= 8
+    assert np.median([r.ka for r in weak]) == pytest.approx(1 / 3e5, rel=0.3)
+
+
+def test_ka_belongs_to_kd():
+    r = fit_cells(cells(), FREE, FitSettings())
+    assert r.quality == "good" and r.ka == pytest.approx(1 / r.kd)
+    assert r.ka_ci[0] < r.ka < r.ka_ci[1] and not r.weak
+
+
+def test_calibration_error_widens_the_ranges(fitted):
+    from flowfret.core import uncertainty
+
+    f = fitted.constructs[0]
+    before = fitted.cal, dict(fitted.status), f.fit.kd
+    assert uncertainty.add_ranges(fitted, fitted.constructs) == len(fitted.constructs)
+    lo, hi = f.fit.kd_total
+    assert lo < f.fit.ci[0][0] < f.fit.kd < f.fit.ci[0][1] < hi < 2 * f.fit.kd
+    assert f.fit.total_from
+    assert (fitted.cal, fitted.status, f.fit.kd) == before  # the analysis itself stays
+
+
+def test_planner_follows_the_number_of_cells():
+    from flowfret.core import planner
+
+    few, many = planner.plan(planner.typical_noise(), 8000, 0.4, (50, 1000), (1.0,), FitSettings(), 12)
+    assert 1 < many.held < few.held and many.held < many.free

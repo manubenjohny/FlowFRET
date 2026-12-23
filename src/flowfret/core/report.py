@@ -20,8 +20,13 @@ from .study import Study
 
 A4 = (8.27, 11.69)
 DPI = 220
-COLORS = {"good": "#2e7d4f", "check": "#b26a00", "unreliable": "#b3261e"}
-SIGNS = {"good": "●", "check": "▲", "unreliable": "■"}
+COLORS = {
+    "good": "#2e7d4f",
+    "weak": "#4a5f7a",
+    "no binding": "#4a5f7a",
+    "check": "#b26a00",
+    "unreliable": "#b3261e",
+}
 PER_PAGE = 5  # constructs
 
 
@@ -101,6 +106,12 @@ def _number(v: float, digits: int = 3) -> str:
     return f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.{digits}g}"
 
 
+def _kd(t) -> str:
+    if t.undetected and t.kd:
+        return f"> {_number(t.ci[0][0])}"
+    return _number(t.kd) if t.kd else "–"
+
+
 def _cover(pages: _Pages, study, title: str) -> None:
     fig = pages.new(title)
     fits = [f.fit for f in study.constructs if f.fit.kd]
@@ -115,10 +126,12 @@ def _cover(pages: _Pages, study, title: str) -> None:
         fig.text(0.08, y, t, fontsize=9, color="#444444")
         y -= 0.02
     y -= 0.01
-    texts = ("The two curves agree and Kd is well determined", "Look at the plot before using this Kd",
+    texts = ("The two curves agree and Kd is well determined",
+             "Little or no binding, which is a result: use Ka and its limits",
+             "Look at the plot before using this Kd",
              "Do not use this Kd as it is")  # fmt: skip
     for q, text in zip(QUALITY, texts, strict=True):
-        fig.text(0.08, y, f"{SIGNS[q]}  {grades.get(q, 0)} {q}", fontsize=10, color=COLORS[q], weight="bold")
+        fig.text(0.08, y, f"{grades.get(q, 0)} {q}", fontsize=10, color=COLORS[q], weight="bold")
         fig.text(0.27, y, text, fontsize=9)
         y -= 0.022
     outdated = sum(study.fit_outdated(f) for f in study.constructs)
@@ -128,8 +141,8 @@ def _cover(pages: _Pages, study, title: str) -> None:
         y -= 0.022
     held = sum(r.mode == "Kd Only" for r in fits)
     if held:
-        fig.text(0.08, y, f"{held} Kd values were fitted with held plateaus. The marks assume those "
-                 "are right; Kd changes with them.", fontsize=9)  # fmt: skip
+        fig.text(0.08, y, f"{held} Kd values were fitted with held plateaus. The quality "
+                 "assumes that those are right; Kd changes with them.", fontsize=9)  # fmt: skip
         y -= 0.022
     y -= 0.02
     fig.text(0.08, y, "Data sets", fontsize=11, weight="bold")
@@ -150,20 +163,28 @@ def _cover(pages: _Pages, study, title: str) -> None:
 
 
 def _results(pages: _Pages, study) -> None:
-    rows, colors = [], {}
+    rows, colors, ranges = [], {}, set()
+    names = [study.label(f) for f in study.constructs]
+    skip = export.shared_start(names)
     for r, f in enumerate(study.constructs):
         t = f.fit
-        lo, hi = t.ci[0]
+        total = bool(np.isfinite(t.kd_total[0]))
+        lo, hi = t.kd_total if total else t.ci[0]
         interval = f"{_number(lo)} to {_number(hi)}" if np.isfinite([lo, hi]).all() and hi > lo else ""
-        name = export.short(study.label(f), 46)
+        ranges |= {total} if interval else set()
+        ka = [export.scientific(v) for v in (t.ka, *(t.ka_total if total else t.ka_ci))]
+        name = export.short(names[r][skip:], 30)
         cells = f"{study.n_cells(f):,}" if f.events and study.ready(f) else ""
-        rows.append([name, _number(t.kd) if t.kd else "–", interval, _number(t.ea_max), _number(t.ed_max),
-                     cells, f"{SIGNS[t.quality]} {t.quality}" if t.quality else t.mode])  # fmt: skip
+        rows.append([name, _kd(t), interval, ka[0] if t.kd else "", f"{ka[1]} to {ka[2]}" if ka[1] else "",
+                     _number(t.ea_max), _number(t.ed_max), cells,
+                     t.verdict if t.quality else t.mode])  # fmt: skip
         if t.quality:
-            colors[r, 6] = COLORS[t.quality]
-    header = ["Construct", "$K_d$ (a.u.)", "95% interval", r"$E_\mathrm{A,max}$", r"$E_\mathrm{D,max}$",
-              "Cells", "Quality"]  # fmt: skip
-    pages.table("Results", header, rows, (36, 11, 18, 9, 9, 8, 13), colors)
+            colors[r, 8] = COLORS[t.quality]
+    kind = "with calibration" if ranges == {True} else "95% interval"
+    header = ["Construct", "$K_d$ (a.u.)", kind, "$K_a$ (1/a.u.)", kind, r"$E_\mathrm{A,max}$",
+              r"$E_\mathrm{D,max}$", "Cells", "Result"]  # fmt: skip
+    title = f"Results: {export.short(names[0][:skip], 44)}…" if skip else "Results"
+    pages.table(title, header, rows, (34, 10, 18, 13, 26, 8, 8, 7, 12), colors)
     notes = [(study.label(f), f.fit.note) for f in study.constructs if f.fit.note]
     _text(pages, "Remarks on fits", [f"{export.short(n, 60)}: {t}" for n, t in notes])
 
@@ -286,8 +307,8 @@ def _curves(pages: _Pages, study, files) -> None:
         y = 0.79 - r * 0.172
         t = f.fit
         fig.text(0.08, y + 0.122, export.short(study.label(f), 70), fontsize=8.5, weight="bold")
-        value = f"$K_d$ = {_number(t.kd)}" if t.kd else "not fitted"
-        mark = f"{value}   {SIGNS.get(t.quality, '')} {t.quality}"
+        value = f"$K_d$ {'' if t.undetected else '= '}{_kd(t)}" if t.kd else "not fitted"
+        mark = f"{value}   {t.verdict}"
         fig.text(0.92, y + 0.122, mark, fontsize=8.5, ha="right",
                  color=COLORS.get(t.quality, "#222222"))  # fmt: skip
         for k, (side, x) in enumerate((("ea", c.dfree), ("ed", c.afree))):

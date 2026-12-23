@@ -11,7 +11,7 @@ from scipy.io import savemat
 import synth
 from flowfret import cli
 from flowfret.core import binding, export, legacy, pipeline, project, report
-from flowfret.core.fret import FitRegion
+from flowfret.core.fret import Calibration, FitRegion
 from flowfret.core.history import History
 from flowfret.core.settings import Settings
 from flowfret.core.study import Study
@@ -342,3 +342,49 @@ def test_report(data, tmp_path):
     raw = path.read_bytes()
     assert raw.startswith(b"%PDF") and raw.count(b"/Type /Page ") >= 6
     report.write(Study(Settings()), tmp_path / "empty.pdf")
+
+
+def test_labels_from_file_names():
+    from flowfret.core import samples
+
+    a, b, c, d = samples.guess(["Ven-A+Cer-B-1", "Ven-A+Cer-B-Drug_2_10 Min", "o min_Ven-A+Cer-B-3", "plain"])
+    assert a == {"Construct": "Ven-A+Cer-B", "Replicate": "1"} or a["Construct"].startswith("Ven-A+Cer-B")
+    assert b["Time"] == "10 min" and b["Replicate"] == "2" and "Drug" in b["Treatment"] + b["Construct"]
+    assert c["Time"] == "0 min" and d == {"Construct": "plain"}
+    assert sorted(["1 h", "", "10 min", "30 s"], key=samples.order_key) == ["30 s", "10 min", "1 h", ""]
+
+
+def test_sorting_and_labels_are_kept(fitted, tmp_path):
+    from flowfret.core.study import Study
+
+    study = Study.of(fitted)
+    study.sort("kd")
+    kds = [f.fit.kd for f in study.constructs]
+    assert kds == sorted(kds)
+    study.sort("kd", descending=True)
+    assert [f.fit.kd for f in study.constructs] == kds[::-1]
+    study.constructs[0].labels = {"Treatment": "Drug", "Pass/age": "7"}
+    header, rows = export.summary(study, study.constructs)
+    assert rows[0][header.index("Treatment")] == "Drug" and len(header) == len(rows[0])
+    again = project.load(project.save(study, tmp_path / "s"))
+    assert again.constructs[0].labels == study.constructs[0].labels
+    assert np.allclose(again.constructs[0].fit.ka_ci, study.constructs[0].fit.ka_ci)
+
+
+def test_check_finds_what_is_wrong(exp, fitted):
+    from flowfret.core import checks
+
+    assert not [f for f in checks.run(fitted) if f.level == "problem"]
+    exp.cal = Calibration()
+    lost = exp.files["Donor"].copy()
+    exp.remove(lost)
+    f = exp.constructs[0]
+    f.events.info["voltage CFP"], exp.constructs[1].events.info["voltage CFP"] = "400", "500"
+    found = " ".join(x.title for x in checks.run(exp))
+    assert "No donor file" in found and "CFP detector set differently" in found
+
+
+def test_long_common_start_of_names_is_left_out():
+    names = ["Ven-Long+Cer-Short-Drug_1", "Ven-Long+Cer-Short-None_1"]
+    assert [n[export.shared_start(names) :] for n in names] == ["Drug_1", "None_1"]
+    assert export.shared_start(["A-1", "A-2"]) == 0 and export.shared_start(names[:1]) == 0

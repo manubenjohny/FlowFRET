@@ -603,3 +603,112 @@ def test_tutorial(window, qtbot):
     window.tutorial()
     assert "Fit" in window._tutorial.findChild(QTextBrowser).toPlainText()
     window._tutorial.close()
+
+
+def test_steps_show_what_is_next(ready, monkeypatch, tmp_path):
+    text = lambda k: ready.steps.buttons[k].text()  # noqa: E731
+    assert "3 of 3" in text("fit") and ready.steps.buttons["report"].font().bold()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "r.pdf"), ""))
+    ready.steps.buttons["report"].click()
+    assert "written" in text("report")
+    ready.edit_calibration("rd1", 3.1)
+    assert "outdated" in text("fit") and "outdated" in text("report")
+
+
+def test_sorting_constructs_by_button_and_header(ready):
+    ready.sort_constructs("kd")
+    kds = [f.fit.kd for f in ready.study.constructs]
+    assert kds == sorted(kds)
+    ready.sort_constructs("kd")  # again: reversed
+    assert [f.fit.kd for f in ready.study.constructs] == kds[::-1]
+    names = [ready.table.horizontalHeaderItem(c).text() for c in range(ready.table.columnCount())]
+    ready.table.horizontalHeader().sectionClicked.emit(names.index("File"))
+    assert [f.name for f in ready.study.constructs] == sorted(f.name for f in ready.study.constructs)
+    ready._fill_sort_menu()
+    assert "Name (ascending)" in [a.text() for a in ready.sort_menu.actions()]
+    ready.undo()
+    assert [f.fit.kd for f in ready.study.constructs] == kds[::-1]
+
+
+def test_gallery(ready, qtbot):
+    ready.checks["gallery"].click()
+    g = ready.gallery
+    qtbot.waitUntil(lambda: not g._todo, timeout=5000)
+    assert g.list.count() == 3 and g.isVisible() and not ready.split.isVisible()
+    g.list.clearSelection()
+    g.list.item(2).setSelected(True)
+    assert ready.selected() == [ready.study.constructs[2]]
+    g._filter("unreliable")
+    assert g.list.count() == sum(f.fit.quality == "unreliable" for f in ready.study.constructs)
+    g._filter("all")
+    g.opened.emit(ready.study.constructs[1])
+    assert ready.split.isVisible() and ready.selected() == [ready.study.constructs[1]]
+
+
+def test_trying_other_values_moves_the_cells(ready, qtbot):
+    f = ready.selected()[0]
+    kd, x = f.fit.kd, ready.fret[1].clouds[0].x.copy()
+    ready.try_values()
+    ready.trial_box.sliders["kd"].setValue(300)
+    now = ready.trial_box.trial.now
+    assert now.kd == pytest.approx(kd * 10, rel=0.01) and f.fit.kd == kd
+    moved = ready.fret[1].clouds[0].x
+    assert np.nanmedian(moved) > np.nanmedian(x)  # weaker binding leaves more partner free
+    assert "×" in ready.trial_box.verdict.text()
+    ready.trial_box.back.click()
+    assert ready.trial_box.trial.now.kd == kd
+    ready.trial_box.sliders["kd"].setValue(300)
+    ready.trial_box.use.click()
+    assert f.fit.mode == "typed" and f.fit.kd == pytest.approx(kd * 10, rel=0.01)
+    assert ready.trial_box.isHidden()
+
+
+def test_sample_table_and_colours(ready, monkeypatch):
+    from flowfret.gui import samples as table
+
+    def edit(d):
+        c = d.columns.index("Treatment") + 1
+        d.table.item(0, c).setText("Drug")
+        QApplication.clipboard().setText("File\tPassage\n" + d.table.item(1, 0).text() + "\t7")
+        d.paste()
+        d.apply_ = None
+
+    accept(monkeypatch, table.SampleDialog, edit)
+    ready.edit_samples()
+    a, b, *_ = ready.study.constructs
+    assert a.labels["Treatment"] == "Drug" and b.labels["Passage"] == "7"
+    ready.tree.fill(ready.study, [a, b])
+    ready.selection_changed()
+    ready.color_by.setCurrentText("Treatment")
+    ready._draw()
+    assert [c.name for c in ready.fret[0].clouds] == ["Drug", "not given"]
+
+
+def test_calibration_error_history_and_planner(ready, monkeypatch, qtbot):
+    from flowfret.gui import planning
+
+    ready.add_calibration_error()
+    assert not ready.total.isHidden() and "calibration" in ready.total.text()
+    d = planning.CalibrationHistory(ready.study, ready)
+    qtbot.addWidget(d)
+    assert len(d.days) == 1
+    monkeypatch.setattr(planning, "COUNTS", (50, 200))
+    p = planning.PlannerDialog(ready.study, ready.study.constructs[0], ready)
+    qtbot.addWidget(p)
+    p.calculate()
+    assert "×" in p.tables["held"].item(1, 1).text() and p.verdict.text()
+
+
+def test_findings_window(ready, qtbot):
+    from flowfret.core.checks import Finding
+    from flowfret.gui import guide
+
+    f = ready.study.constructs[1]
+    ready.findings = [Finding("warning", "Few cells", "Example", [f], ready.exp)]
+    ready.refresh()
+    assert ready.steps.findings.text() == "Check: 1 warning"
+    d = guide.FindingsDialog(ready.findings, False, ready)
+    qtbot.addWidget(d)
+    d.show_files.connect(ready._picked)
+    d._show(guide.QUrl("files:0"))
+    assert ready.selected() == [f]

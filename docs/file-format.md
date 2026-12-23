@@ -9,6 +9,11 @@ A project is an HDF5 file.
 | `/results/<column>` | the results table, one dataset per column |
 | `/events/<uid>/<channel>` | optional copy of the events, compressed in chunks |
 
+A fit in `/state` holds the values, `ci` (95% intervals of Kd, EAmax, EDmax), `ka_ci`, and, if the
+calibration error was added, `kd_total`, `ka_total` and `total_from`. An interval without an end
+is stored as `null`. A file holds `labels`, such as construct, treatment, time and replicate; each
+label is also a column of the results.
+
 `uid` identifies the content of a file; each entry of `files` in `/state` carries it.
 
 Without embedded events the project refers to the FCS files by absolute path and by path

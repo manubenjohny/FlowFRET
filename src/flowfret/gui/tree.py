@@ -8,6 +8,7 @@ from PySide6.QtCore import QItemSelectionModel, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTreeWidget, QTreeWidgetItem
 
 from ..core.experiment import DataFile, Experiment
+from ..core.export import shared_start
 from ..core.naming import CATEGORIES, CONSTRUCTS, RED_ONLY
 from ..core.study import Study
 from .plots import SymbolHeader, readable
@@ -15,7 +16,6 @@ from .theme import quality_color
 
 ROLE = Qt.ItemDataRole.UserRole  # a DataFile, or the category of a group
 SET = ROLE + 1  # the data set a group or data-set row stands for
-SIGNS = {"good": "●", "check": "▲", "unreliable": "■"}
 
 
 class FileTree(QTreeWidget):
@@ -26,7 +26,7 @@ class FileTree(QTreeWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setHeader(SymbolHeader(self))
-        self.setHeaderLabels(["File", "Cells", "Kd"])
+        self.setHeaderLabels(["File", "Cells", "Kd", "Fit"])
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
@@ -36,7 +36,8 @@ class FileTree(QTreeWidget):
         self.header().setStretchLastSection(False)
         self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.header().resizeSection(1, 62)
-        self.header().resizeSection(2, 68)
+        self.header().resizeSection(2, 72)
+        self.header().resizeSection(3, 74)
         self.groups: list[QTreeWidgetItem] = []
         self._folded: set[tuple] = set()
         self._filter = ""
@@ -84,17 +85,18 @@ class FileTree(QTreeWidget):
                     continue
                 g = self._heading(parent, f"{c.replace('_', ' ')} ({len(files)})", exp, c)
                 self.groups.append(g)
+                skip = shared_start([f.name for f in files])
                 for f in files:
-                    it = QTreeWidgetItem(g, [f.name])
+                    it = QTreeWidgetItem(g, [f"…{f.name[skip:]}" if skip else f.name])
                     it.setData(0, ROLE, f)
-                    it.setToolTip(0, str(f.path))
+                    it.setToolTip(0, f"{f.name}\n{f.path}")
                     it.setFlags(
                         Qt.ItemFlag.ItemIsEnabled
                         | Qt.ItemFlag.ItemIsSelectable
                         | Qt.ItemFlag.ItemIsDragEnabled
                     )
                     for col in (1, 2):
-                        it.setTextAlignment(col, Qt.AlignmentFlag.AlignRight)
+                        it.setTextAlignment(col, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     if f.uid in keep:
                         it.setSelected(True)
                         first = first or it
@@ -132,16 +134,19 @@ class FileTree(QTreeWidget):
                     it.setToolTip(1, f"{f.n_gated:,} of {f.n_events:,} events are inside the gates")
                 if c == CONSTRUCTS and f.fit.kd:
                     old = exp.fit_outdated(f)
-                    sign = SIGNS.get(f.fit.quality, "")
-                    it.setText(2, f"{readable(f.fit.kd)}{' *' if old else ''} {sign}".rstrip())
+                    limit = f.fit.undetected
+                    kd = f"> {readable(f.fit.ci[0][0])}" if limit else readable(f.fit.kd)
+                    it.setText(2, f"{kd}{' *' if old else ''}")
+                    it.setText(3, f.fit.verdict)
                     if f.fit.quality:
-                        it.setForeground(2, quality_color(f.fit.quality))
-                    tips = [f"Quality: {f.fit.quality}"] if f.fit.quality else []
-                    tips += [f.fit.note] if f.fit.note else []
+                        it.setForeground(3, quality_color(f.fit.quality))
+                    tips = [f.fit.note] if f.fit.note else []
                     tips += ["* Gates, limits or calibration changed after this fit"] if old else []
-                    it.setToolTip(2, "\n".join(tips))
+                    for col in (2, 3):
+                        it.setToolTip(col, "\n".join(tips))
                 else:
                     it.setText(2, "")
+                    it.setText(3, "")
 
     def files(self) -> list[DataFile]:
         """Selected files, in list order."""

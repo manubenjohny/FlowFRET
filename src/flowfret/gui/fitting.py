@@ -28,7 +28,7 @@ from ..core import pipeline
 from ..core.experiment import Cancelled, DataFile, Experiment
 from ..core.fitting import KD_ONLY, MODES, FitError, Plateaus, plateau_range, shared_plateaus
 from ..core.study import Study
-from .controls import chip
+from .controls import choice
 from .forms import button_box, read_only
 from .jobs import run_job
 from .plots import SymbolHeader, pretty, readable
@@ -207,7 +207,7 @@ class FitDialog(QDialog):
         label.setMinimumWidth(60)
         row.addWidget(label)
         for i, (key, text, tip) in enumerate(options):
-            b = chip(text, pretty(tip))
+            b = choice(text, pretty(tip), one_of=True)
             b.setProperty("key", key)
             b.setChecked(key == now)
             group.addButton(b, i)
@@ -359,16 +359,16 @@ class SharedPlateauDialog(QDialog):
             lo, hi = spread
             if hi > 1.15 * lo:
                 detail += (
-                    f" ⚠ Other sensible ways of fitting these files give EDmax from {lo:.2f} to {hi:.2f}, "
+                    f" Other sensible ways of fitting these files give EDmax from {lo:.2f} to {hi:.2f}, "
                     "and Kd changes with it. Comparisons between files that share the plateau hold up better "
                     "than the Kd values themselves."
                 )
             strong = [r for r, v in pull.items() if abs(v) > 0.1]
             if strong:
                 names = ", ".join(self.files[r].name for r in strong[:3])
-                detail += f" ⚠ Changes by more than 10% without: {names}."
+                detail += f" Changes by more than 10% without: {names}."
             if s.note:
-                detail += f" ⚠ {s.note[0].upper()}{s.note[1:]}."
+                detail += f" {s.note[0].upper()}{s.note[1:]}."
         else:
             self.answer.setText("")
         self.detail.setText(pretty(detail) or "Tick the files to use.")

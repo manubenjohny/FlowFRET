@@ -11,7 +11,8 @@ ruff check .
 | `src/flowfret/core` | reading, gating, calibration, fitting, projects, export; no Qt |
 | `src/flowfret/core/experiment.py`, `study.py` | one data set; all data sets of a project |
 | `src/flowfret/core/render.py` | pictures of the cells, for the screen and for figures |
-| `src/flowfret/gui` | windows and plots; colours and icons in `theme.py` |
+| `src/flowfret/gui` | windows and plots; standard controls of the system, added colours in `theme.py` |
+| `src/flowfret/core/uncertainty.py`, `planner.py`, `checks.py`, `samples.py` | calibration error, planner, checks after loading, labels and sorting |
 | `src/flowfret/cli.py` | command line and program start |
 | `tests` | tests on synthetic FCS files made from known Kd, G, F, … (`core/example.py`, also used by the tutorial) |
 | `packaging`, `.github/workflows` | builds, tests on every push, releases |

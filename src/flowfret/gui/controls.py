@@ -8,15 +8,18 @@ import numpy as np
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
     QLayout,
+    QListWidget,
     QPushButton,
+    QRadioButton,
     QSizePolicy,
     QSlider,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )  # fmt: skip
@@ -94,11 +97,10 @@ class FlowLayout(QLayout):
         return y + line - rect.y()
 
 
-def chip(text: str, tip: str) -> QToolButton:
-    b = QToolButton(text=text, checkable=True)
-    b.setObjectName("chip")
+def choice(text: str, tip: str, one_of: bool = False) -> QAbstractButton:
+    """A check box, or a radio button for one of several."""
+    b = (QRadioButton if one_of else QCheckBox)(text)
     b.setToolTip(tip)
-    b.setCursor(Qt.CursorShape.PointingHandCursor)
     return b
 
 
@@ -139,31 +141,30 @@ class PlotBar(QWidget):
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
 
-        self.styles: dict[str, QToolButton] = {}
+        self.styles: dict[str, QAbstractButton] = {}
         group = QButtonGroup(self)
         for key, text, tip in (
             ("dots", "Dots", "Every cell as a dot; crowded regions look darker"),
             ("density", "Density", "Dots coloured by how many cells are near"),
             ("contours", "Contours", "Areas of equal density; several files are shown as outlines"),
         ):
-            b = self.styles[key] = chip(text, tip)
+            b = self.styles[key] = choice(text, tip, one_of=True)
             group.addButton(b)
             b.clicked.connect(lambda _=False, k=key: self._style(k))
-        self.norm_x = chip("X-normalised", "Density relative to the peak at the same concentration, so "
+        self.norm_x = choice("X-normalised", "Density relative to the peak at the same concentration, so "
                                            "sparse concentrations show as well as crowded ones")  # fmt: skip
         self.norm_x.clicked.connect(self._norm_x)
-        flow.addWidget(self._group("Cells", *self.styles.values(), self.norm_x))
+        flow.addWidget(self._group("Cells:", *self.styles.values(), self.norm_x))
 
-        self.toggles: dict[str, QToolButton] = {}
+        self.toggles: dict[str, QAbstractButton] = {}
         for key, text, tip in (
             ("lines", "Contour lines", "Lines of equal density over the cells"),
             ("medians", "Medians", "Median of the cells in steps of the binding curve, on the FRET plots"),
             ("log_x", "Log concentration", "On the FRET plots"),
         ):
-            b = self.toggles[key] = chip(text, tip)
+            b = self.toggles[key] = choice(text, tip)
             b.clicked.connect(lambda on, k=key: self._toggle(k, on))
-        flow.addWidget(self._group("Overlay", self.toggles["lines"], self.toggles["medians"]))
-        flow.addWidget(self._group("Axis", self.toggles["log_x"]))
+        flow.addWidget(self._group("", self.toggles["lines"], self.toggles["medians"], self.toggles["log_x"]))
 
         self.opacity, self.size = QSlider(Qt.Orientation.Horizontal), QSlider(Qt.Orientation.Horizontal)
         self.opacity.setRange(0, 100)
@@ -176,24 +177,24 @@ class PlotBar(QWidget):
         self.percent.setFixedWidth(self.percent.fontMetrics().horizontalAdvance("100% ") + 2)
         self.opacity.valueChanged.connect(self._opacity)
         self.size.valueChanged.connect(self._size)
-        flow.addWidget(self._group("Opacity", self.opacity, self.percent))
-        flow.addWidget(self._group("Dot size", self.size))
+        flow.addWidget(self._group("Opacity:", self.opacity, self.percent))
+        flow.addWidget(self._group("Dot size:", self.size))
 
         self.colors = ColorBox(look.colormap)
         self.colors.setToolTip("Colours from sparse to crowded, for one file")
         self.colors.activated.connect(self._color)
-        self.color_group = self._group("Colours", self.colors)
+        self.color_group = self._group("Colours:", self.colors)
         flow.addWidget(self.color_group)
         self.show_look(look)
 
     def _group(self, title: str, *widgets) -> QWidget:
         box = QWidget()
-        box.setMinimumHeight(30)
+        box.setMinimumHeight(24)
         lay = QHBoxLayout(box)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
+        lay.setSpacing(6)
         label = QLabel(title)
-        label.setObjectName("muted")
+        label.setVisible(bool(title))
         lay.addWidget(label)
         for w in widgets:
             lay.addWidget(w)
@@ -260,57 +261,36 @@ class PlotBar(QWidget):
 
 
 class StartPage(QWidget):
-    """What to do first, and the last projects."""
+    """Shown while no files are loaded: the ways to begin, and the last projects."""
 
     def __init__(self, load, open_project, open_path, example, parent=None):
         super().__init__(parent)
         self.open_path = open_path
-        outer = QVBoxLayout(self)
-        outer.addStretch(2)
-        column = QWidget()
-        column.setFixedWidth(460)
-        lay = QVBoxLayout(column)
-        lay.setSpacing(10)
-        title = QLabel("Start an analysis")
-        title.setObjectName("big")
-        hint = QLabel("Drop a folder, FCS files or a project anywhere on this window, or choose one here.")
-        hint.setObjectName("muted")
-        hint.setWordWrap(True)
-        lay.addWidget(title)
-        lay.addWidget(hint)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.addWidget(QLabel("No files loaded. Load a folder with FCS files or open a project. "
+                             "Files and folders can also be dropped here."))  # fmt: skip
         row = QHBoxLayout()
-        for text, slot, name in (("Load folder…", load, "primary"), ("Open project…", open_project, "")):
+        for text, slot in (("Load folder…", load), ("Open project…", open_project),
+                           ("Open example data", example)):  # fmt: skip
             b = QPushButton(text)
-            b.setObjectName(name)
-            b.setMinimumHeight(36)
             b.clicked.connect(lambda _=False, s=slot: s())
             row.addWidget(b)
+        row.addStretch()
         lay.addLayout(row)
-        try_it = QPushButton("New here? Try it with example data")
-        try_it.setObjectName("link")
-        try_it.setCursor(Qt.CursorShape.PointingHandCursor)
-        try_it.clicked.connect(lambda: example())
-        lay.addWidget(try_it)
-        self.recent_title = QLabel("Recent projects")
-        self.recent_title.setObjectName("heading")
         lay.addSpacing(12)
+        self.recent_title = QLabel("Recent projects (double click to open)")
         lay.addWidget(self.recent_title)
-        self.recent = QVBoxLayout()
-        self.recent.setSpacing(2)
-        lay.addLayout(self.recent)
-        outer.addWidget(column, 0, Qt.AlignmentFlag.AlignHCenter)
-        outer.addStretch(3)
+        self.recent = QListWidget()
+        self.recent.setMaximumSize(760, 190)
+        self.recent.itemActivated.connect(lambda it: self.open_path(Path(it.toolTip())))
+        lay.addWidget(self.recent)
+        lay.addStretch()
 
     def show_recent(self, paths: list[str]) -> None:
-        while self.recent.count():
-            self.recent.takeAt(0).widget().deleteLater()
-        paths = [p for p in paths if Path(p).exists()][:5]
-        self.recent_title.setVisible(bool(paths))
-        for p in paths:
-            b = QPushButton(f"{Path(p).stem}   –   {Path(p).parent}")
-            b.setObjectName("link")
-            b.setToolTip(p)
-            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda _=False, p=p: self.open_path(Path(p)))
-            self.recent.addWidget(b)
+        self.recent.clear()
+        for p in [p for p in paths if Path(p).exists()][:8]:
+            self.recent.addItem(f"{Path(p).stem}    {Path(p).parent}")
+            self.recent.item(self.recent.count() - 1).setToolTip(p)
+        for w in (self.recent, self.recent_title):
+            w.setVisible(self.recent.count() > 0)

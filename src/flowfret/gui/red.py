@@ -186,7 +186,7 @@ class RedDialog(QDialog):
                 f"FRET {100 * c.red_fret:.2g}%"
             )
         else:
-            self.state.setText("⚠ Not corrected yet: load a red-only sample as “Red only” and calibrate, "
+            self.state.setText("Not corrected yet: load a red-only sample as “Red only” and calibrate, "
                                "or type the values in the Calibration panel.")  # fmt: skip
         blank, cells = self.values
         self.plot.show_cells([(blank, "#8a8a8a"), (cells, "#2a78d6")])
@@ -276,7 +276,7 @@ class LevelsDialog(QDialog):
         if len(self.files) > 1:
             text += f" (about {each.min():,.0f} or more per construct)"
         if each.min() < 100:
-            text += ". ⚠ Fewer than 100 cells per curve make Kd uncertain; use fewer levels."
+            text += ". Fewer than 100 cells per curve make Kd uncertain; use fewer levels."
         self.text.setText(text)
 
 

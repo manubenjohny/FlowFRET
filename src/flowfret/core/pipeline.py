@@ -9,10 +9,10 @@ from pathlib import Path
 import numpy as np
 
 from .. import __version__
-from . import calibration, naming
+from . import calibration, naming, samples
 from .experiment import STEP_CATEGORY, DataFile, Experiment, Progress, no_progress, parallel
 from .fcs import open_fcs
-from .fitting import FitError, FitResult, fit_cells
+from .fitting import FREE, FitError, FitResult, fit_cells
 from .fret import RED_FIELDS
 from .gating import GateError, auto_gate, consensus_gates
 from .naming import CONSTRUCTS, RED_ONLY
@@ -45,6 +45,7 @@ def scan_sets(folder: Path, exp: Experiment) -> list[tuple[str, list]]:
 
 def load(exp: Experiment, items, progress: Progress = no_progress):
     new = exp.add(items, progress)
+    samples.fill_in(exp.constructs)
     if any(f.category == CONSTRUCTS for f in new):
         exp.sort(CONSTRUCTS, exp.settings.autoload.sort_mode)
     exp.say(f"Loaded {len(new)} files, {sum(f.n_events for f in new):,} events")
@@ -155,21 +156,38 @@ def _record(exp: Experiment, f, plateaus, kd: float) -> dict:
     }
 
 
-def fit_file(exp: Study | Experiment, f, mode: str, held: tuple[float, float] | None = None) -> FitResult:
+def typical_plateau(files) -> tuple[float, float] | None:
+    """Median plateau of the files that show one; None if fewer than two do."""
+    good = [f.fit for f in files if f.fit.mode == FREE and f.fit.quality in ("good", "check")]
+    if len(good) < 2:
+        return None
+    return float(np.median([r.ea_max for r in good])), float(np.median([r.ed_max for r in good]))
+
+
+def fit_file(
+    exp: Study | Experiment, f, mode: str, held: tuple[float, float] | None = None, typical=None
+) -> FitResult:
     """Fit one file and store the result. ``held`` = (EAmax, EDmax), 0 = estimate."""
     exp = exp.owner(f)
     if not exp.cal.ready():
         raise FitError("its data set is not calibrated")
     old = f.fit
+    start = 0.0 if old.quality == "weak" else old.kd  # not from the far end of the range
     ea, ed = held if held is not None else (old.ea_max, old.ed_max)
     limit = exp.settings.fit.max_cells
     total = exp.n_cells(f)
-    f.fit = fit_cells(exp.cells(f, limit=limit), mode, exp.settings.fit, old.kd, ea, ed, old.n)
+    f.fit = fit_cells(exp.cells(f, limit=limit), mode, exp.settings.fit, start, ea, ed, old.n, typical)
     if total > limit:
         f.fit.options += f", even sample of {total:,} cells"
     f.fit_signature = exp.signature(f)
     f.fit.record = _record(exp, f, (ea, ed), old.kd)
     return f.fit
+
+
+def fit_threads(study: Study | Experiment, files) -> int:
+    """Threads that fit these files fastest (measured): one for small files, eight for large."""
+    cells = [study.n_cells(f) for f in files]
+    return 8 if cells and np.median(cells) > 10_000 else 1
 
 
 def fit_all(
@@ -182,17 +200,34 @@ def fit_all(
     """Fit several files at once; returns how many succeeded."""
     files = [f for f in (exp.constructs if files is None else files) if f.events is not None]
     held = held or {}
-    good = 0
-    for i, res in parallel(lambda f: fit_file(exp, f, mode, held.get(f.uid)), files, progress, "Fitting"):
+    done, n = [], fit_threads(exp, files)
+    job = lambda f: fit_file(exp, f, mode, held.get(f.uid))  # noqa: E731
+    for i, res in parallel(job, files, progress, "Fitting", n):
         if isinstance(res, Exception):
             exp.owner(files[i]).say(f"Warning: {files[i].name} was not fitted: {res}")
             continue
-        good += 1
+        done.append(files[i])
+    if mode == FREE:
+        # Weak binders do not show a plateau; use the one the other constructs have
+        typical = typical_plateau(exp.constructs)
+        again = [f for f in done if f.fit.weak or f.fit.quality == "unreliable"] if typical else []
+        before = [(f.fit, f.fit_signature) for f in again]
+        job = lambda f: fit_file(exp, f, mode, (0, 0), typical)  # noqa: E731
+        for i, res in parallel(job, again, no_progress, "", n):
+            if isinstance(res, Exception) or not (res.weak or before[i][0].weak):
+                again[i].fit, again[i].fit_signature = before[i]
+        for f in done if typical else []:
+            low = max(f.fit.ea_max / typical[0], f.fit.ed_max / typical[1])
+            if low < 0.6 and not f.fit.weak:
+                more = (f"plateau far below the other constructs ({typical[1]:.2f}). If the complexes "
+                        "should give the same FRET, hold the plateau")  # fmt: skip
+                f.fit.note = "; ".join(t for t in (f.fit.note, more) if t)
+    for f in (f for f in files if f in done):
+        res = f.fit
         note = f"  ({res.note})" if res.note else ""
-        exp.owner(files[i]).say(
-            f"{files[i].name}: Kd = {res.kd:.4g}, EAmax = {res.ea_max:.4g}, EDmax = {res.ed_max:.4g}{note}"
-        )
-    return good
+        value = f"Kd > {res.ci[0][0]:.4g}" if res.undetected else f"Kd = {res.kd:.4g}"
+        exp.owner(f).say(f"{f.name}: {value}, EAmax = {res.ea_max:.4g}, EDmax = {res.ed_max:.4g}{note}")
+    return len(done)
 
 
 @dataclass
@@ -273,7 +308,7 @@ def split_red(study: Study | Experiment, files, edges: list[float]) -> list:
         for k, (lo, hi) in enumerate(bounds, 1):
             text = f"{lo or 0:,.0f} to {hi:,.0f}" if hi is not None else f"above {lo:,.0f}"
             level = DataFile(f.path, f.category, f.events, list(f.gates), region=replace(f.region),
-                             mask=f.mask, red_range=(lo, hi),
+                             mask=f.mask, red_range=(lo, hi), labels=dict(f.labels),
                              tag=f"red {k}/{len(bounds)}: {text}")  # fmt: skip
             level.fit.n = f.fit.n
             lst.insert(at, level)

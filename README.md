@@ -3,7 +3,7 @@
 Binding curves from flow-cytometry FRET, on Windows and macOS.
 
 FlowFRET reads the FCS files of a three-cube FRET experiment, gates the cells,
-calibrates the instrument from the control samples and fits Kd, EAmax and EDmax
+calibrates the instrument from the control samples and fits Kd, Ka, EAmax and EDmax
 for every construct. It is a rewrite of a MATLAB program and needs no MATLAB.
 
 ![Main window with synthetic demo data](docs/images/main.png)
@@ -23,7 +23,17 @@ for every construct. It is a rewrite of a MATLAB program and needs no MATLAB.
 - **Fits** with free plateaus, held plateaus or held Kd. Kd comes from the E_D curve,
   the E_A curve or both. One plateau can be estimated from the files you choose and
   shared by all.
-- **Warnings.** Every Kd is marked good, check or unreliable, with the reason.
+- **Try other values.** Sliders for Kd and the plateaus. Free donor and acceptor are
+  calculated again for every Kd, so the cells move along with the curve.
+- **Quality of every fit** in one word (good, check, unreliable) with the reason. Weak
+  binding and no binding are results of their own, with Ka and a lower limit for Kd.
+- **Checks after loading:** missing controls, detectors set differently, saturation, drift,
+  few cells, files loaded twice.
+- **Sorting** by name, Kd, quality, number of cells, or by construct, treatment, time and
+  replicate, which are read from the file names and can be edited in a table.
+- **Gallery** of all curves on one page ([picture](docs/images/gallery.png)).
+- **Calibration error** can be added to the Kd ranges, and the calibration compared between days.
+- **Experiment planner:** how many cells, and how bright, a Kd needs.
 - **Projects** in one HDF5 file that MATLAB, R and Python can open. It can hold the
   events too, so an analysis can be handed over as a single file.
 - **Plots** as transparent dots, density colours or contours, each also normalised
@@ -76,7 +86,8 @@ data with known answers. With your own files:
    | Constructs | your samples | everything else |
 
 3. Look at the gates. This is the step most worth checking by eye.
-4. Choose how to fit. The results appear in the table and as curves on the plots.
+4. Choose how to fit. The results appear in the table and as curves on the plots. The line
+   of steps above the plots shows what is done and what comes next.
 5. Choose how cells are drawn in the bar above the plots. Limits typed on a plot stay
    for the files you look at next; **Auto** returns to automatic ones.
 6. Save the project and export figures or tables.

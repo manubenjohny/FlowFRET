@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from datetime import datetime
 
+from . import samples
 from .experiment import DataFile, Experiment, no_progress, parallel
 from .fret import Cells
+from .naming import CONSTRUCTS
 from .settings import Settings
 
 LOG_LINES = 5000
@@ -134,6 +136,11 @@ class Study:
 
     def fit_outdated(self, f: DataFile) -> bool:
         return self.owner(f).fit_outdated(f)
+
+    def sort(self, by: str, descending: bool = False) -> None:
+        """Order the constructs of every data set by a value or a label."""
+        for s in self.sets:
+            s.files[CONSTRUCTS][:] = samples.sort_files(s, s.constructs, by, descending)
 
     def count_all(self) -> None:
         for _ in parallel(self.n_cells, self.constructs, no_progress, "Counting"):
