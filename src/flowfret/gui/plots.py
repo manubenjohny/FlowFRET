@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from ..core import render
 from ..core.export import short
 from ..core.settings import PlotSettings
+from .theme import color
 
 SERIES = {
     False: ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"),
@@ -39,7 +40,7 @@ SERIES = {
 FIT = "#dc3c3d"
 GATE = "#f47230"
 GRAY = "#9c9c9c"
-ACCENT = "#2f86e6"
+ACCENT = "#1f6cb8"
 
 
 def dark() -> bool:
@@ -47,11 +48,11 @@ def dark() -> bool:
 
 
 def ink() -> str:
-    return "#efefef" if dark() else "#191919"
+    return color("text")
 
 
 def surface() -> str:
-    return "#191919" if dark() else "#ffffff"
+    return color("surface")
 
 
 def series(n: int) -> list[str]:
@@ -134,7 +135,7 @@ class CloudPlot(pg.PlotWidget):
             w.setStyleSheet(
                 f"QLineEdit {{ background: {surface()}; color: {ink()}; border: 1px solid transparent;"
                 " padding: 0 1px; }"
-                f"QToolButton {{ background: {surface()}; color: {ACCENT}; border: 1px solid {GRAY};"
+                f"QToolButton {{ background: {surface()}; color: {ink()}; border: 1px solid {color('edge')};"
                 " padding: 1px 6px; }"
                 f"QLineEdit:hover, QLineEdit:focus, QToolButton:hover {{ border-color: {ACCENT}; }}"
             )
@@ -159,7 +160,7 @@ class CloudPlot(pg.PlotWidget):
         if 1 < len(named) <= 8:  # more would cover the plot, and hues repeat
             for c in named:
                 swatch = pg.ScatterPlotItem(size=9, brush=c.color, pen=None)
-                self.legend.addItem(swatch, escape(short(c.name)))
+                self.legend.addItem(swatch, escape(short(c.name, 48)))
         self._timer.start()
 
     def clear_extras(self) -> None:
@@ -179,6 +180,15 @@ class CloudPlot(pg.PlotWidget):
         item = pg.PlotCurveItem(x[ok], y[ok], pen=pg.mkPen(color, width=width, style=style),
                                 antialias=True)  # fmt: skip
         return self.add_item(item)
+
+    def add_band(self, x, low, high, color=FIT):
+        """The area between two curves."""
+        x = self._x(np.asarray(x, float))
+        ok = np.isfinite(x) & np.isfinite(low) & np.isfinite(high)
+        edges = [pg.PlotCurveItem(x[ok], np.asarray(y, float)[ok]) for y in (low, high)]
+        shade = QColor(color)
+        shade.setAlpha(80)
+        return self.add_item(pg.FillBetweenItem(*edges, brush=shade))
 
     def add_points(self, x, y, color="#ffffff", size=10):
         item = pg.ScatterPlotItem(
@@ -548,6 +558,12 @@ def readable(v: float) -> str:
     return f"{v:,.0f}" if 1000 <= abs(v) < 1e7 else f"{v:.4g}"
 
 
+def range_text(fit) -> str:
+    """The 95% range of Kd as 3,762–4,202; empty if there is none."""
+    lo, hi = fit.kd_range
+    return f"{readable(lo)}–{readable(hi)}" if hi == hi else ""
+
+
 class Axis(pg.AxisItem):
     """Tick labels such as 20k. Those next to a limit are left out: it has a number of its own."""
 
@@ -601,8 +617,10 @@ def _round_up(v: float) -> float:
 class SymbolHeader(QHeaderView):
     """Table header that can show subscripts."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, right: bool = False):
+        """``right``: titles after the first stand above right-aligned numbers."""
         super().__init__(Qt.Orientation.Horizontal, parent)
+        self.right = right
         self.setSectionsClickable(True)
         self.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -611,17 +629,18 @@ class SymbolHeader(QHeaderView):
         doc.setDefaultFont(self.font())
         doc.setDocumentMargin(0)
         name = str(self.model().headerData(i, self.orientation()) or "")
-        name = name.replace("_lo", " low").replace("_hi", " high")
-        doc.setHtml(f'<span style="color:{ink()}">{pretty(name)}</span>')
+        name = name.replace("_lo", " low").replace("_hi", " high").replace("Data_set", "Data set")
+        doc.setHtml(f'<span style="color:{color("muted")}">{pretty(name)}</span>')
         return doc
 
     def paintSection(self, painter, rect, i: int) -> None:
         painter.fillRect(rect, QColor(surface()))
-        painter.setPen(QColor(GRAY))
+        painter.setPen(QColor(color("line")))
         painter.drawLine(rect.bottomLeft(), rect.bottomRight())
         doc = self._document(i)
         painter.save()
-        painter.translate(rect.x() + ((rect.width() - doc.idealWidth()) / 2 if i else 8),
+        room = rect.width() - doc.idealWidth()
+        painter.translate(rect.x() + (8 if not i else room - 3 if self.right else room / 2),
                           rect.y() + (rect.height() - doc.size().height()) / 2)  # fmt: skip
         doc.drawContents(painter)
         painter.restore()

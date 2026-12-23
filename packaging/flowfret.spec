@@ -13,7 +13,8 @@ icon = str(root / "packaging" / icon) if icon and (root / "packaging" / icon).ex
 a = Analysis(
     [str(root / "packaging/launch.py")],
     pathex=[str(root / "src")],
-    datas=[(str(root / "src/flowfret/gui" / name), "flowfret/gui") for name in ("icon.png", "tutorial.md")],
+    datas=[(str(root / "src/flowfret/gui" / name), "flowfret/gui") for name in ("icon.png", "tutorial.md")]
+    + [(str(root / "src/flowfret/gui/images"), "flowfret/gui/images")],
     # Backends are chosen by file ending at run time
     hiddenimports=[f"matplotlib.backends.backend_{b}" for b in ("agg", "pdf", "svg")]
     + collect_submodules("flowfret"),

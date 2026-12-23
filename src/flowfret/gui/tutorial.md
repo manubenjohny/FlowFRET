@@ -2,14 +2,15 @@
 
 This takes about ten minutes. The example data are simulated, so the right answers are known.
 
-## 1. Load two days
+## 1. Load two folders
 
-Press **Open example data** below. It opens two folders, *Day 1* and *Day 2*. Each becomes a
-**data set** with its own controls, gates and calibration, because the detectors were set
-differently on the two days.
+Press **Open example data** below. It opens two folders, *20260302_example*
+and *20260309_example*. Each becomes a **data set** with the name of its folder and with its own
+controls, gates and calibration, because the detectors were set differently.
 
-The buttons above the plots are the steps of an analysis, with the next one in bold. If
-something looks wrong with the files, a **Check** button appears at their right.
+The bar at the top holds the steps of an analysis, with the next one in blue. If
+something looks wrong with the files, a **Check** button appears at their right. **Full pipeline**
+goes through gating, calibration and fitting in one go; here we take the steps one at a time.
 
 Check the categories in the list and press **Load**. Files are sorted by their names:
 `Dimers_…` are the fused pairs, `Calib_…` the other controls, and everything else is a
@@ -20,18 +21,18 @@ every subfolder becomes a data set. You can also load the days one after the oth
 
 ## 2. Gate the cells
 
-Choose **Analysis > Auto-gate every file**, then press **2. Gate** to look at the result. Drag the corners of a gate to correct it. **Apply to all files** copies the gates to the
+Choose **Analysis > Auto-gate every file**, then press **Gate** to look at the result. Drag the corners of a gate to correct it. **Apply to all files** copies the gates to the
 files of that day.
 
 ## 3. Calibrate
 
-Press **3. Calibrate**. Every day is calibrated from its own controls. Click a file or the name of
+Press **Calibrate**. Every day is calibrated from its own controls. Click a file or the name of
 a day to see its calibration on the right; **Show values** lists the numbers. *Outdated* means
-that something changed and the step should be run again.
+that something changed and the step should be recalculated.
 
 ## 4. Fit
 
-Press **4. Fit**.
+Press **Fit all**. **Fit selected** does the same for the constructs selected in the list.
 
 - **Kd and plateaus** fits everything for each file. It needs cells far along the curve.
 - **Kd only** holds the plateaus. Type them into the table, or press **Shared plateau** to
@@ -49,31 +50,29 @@ The example was made with these values. All plateaus are 0.40.
 
 ## 5. Check before you believe
 
-The *Fit* column says how far to trust each Kd:
+The file list shows the 95% range beside each Kd. A narrow range means that these cells fix the Kd
+well. A wide one means that they do not: use more or brighter cells, or hold the plateaus. **Kd range**
+above the plots shades the curves between its ends.
 
-- **good**: the interval is narrow, and E_A and E_D agree.
-- **weak**: less than a quarter is bound even in the brightest cells. This is a result, not a
-  bad fit. Compare Ka here: it goes to zero as binding disappears, while Kd has no upper end.
-- **no binding**: Ka cannot be told from zero. The Kd shown is a lower limit.
-- **check**: look at the plot first.
-- **unreliable**: do not use the number as it is.
+A Kd shown as *> 150,000* is a lower limit: binding cannot be told from none. Compare Ka for weak
+binders. It goes to zero as binding disappears, while Kd has no upper end.
 
-The reason is written below the Kd on the right. **Analysis > How was this fitted?** lists
-everything the result was made with.
-
-These words judge one file. They cannot tell whether a held plateau is right, or how replicates
-differ.
+The range belongs to one file. It cannot tell whether a held plateau is right, or how replicates
+differ, so look at the curves as well. **Analysis > How was this fitted?** lists everything the
+result was made with.
 
 **Try other values** gives you sliders for Kd and the plateaus. The cells move too, because free
 donor and acceptor are calculated from Kd. The dashed line is the stored fit.
 
 ## 6. Sort and compare
 
-**Sort** above the file list orders the constructs by name, Kd, quality or number of cells.
+**Sort** above the file list orders the constructs by name, Kd, width of the Kd range or number of cells.
 Clicking a column title does the same. **Sample table** in that menu holds construct, treatment,
 time and replicate, read from the file names. Correct them there, then sort or colour by them.
 
-**Gallery** shows the curves of all constructs side by side. Double-click one to open it.
+**Gallery** shows the curves of all constructs side by side. **Kd plot** shows Kd or Ka of all
+constructs with their ranges, as dots or bars, and saves it as a figure. Double-click a construct
+in either one to open it.
 
 ## 7. Export
 

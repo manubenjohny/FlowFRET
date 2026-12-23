@@ -1,28 +1,31 @@
-"""The line of steps above the plots, and the list of things to check."""
+"""The steps in the bar at the top, and the list of things to check."""
 
 from __future__ import annotations
 
 from html import escape
 
-from PySide6.QtCore import QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
+    QHBoxLayout,
     QPushButton,
     QTextBrowser,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )  # fmt: skip
 
 from ..core.study import Study
-from .controls import FlowLayout
+from .icons import WIDTH, icon
 from .plots import pretty
+from .theme import restyle
 
 STEPS = (
     ("load", "Load", "Load a folder with FCS files"),
     ("gate", "Gate", "Gate cells"),
-    ("calibrate", "Calibrate", "Run every calibration step that is not up to date"),
-    ("fit", "Fit", "Fit all constructs"),
+    ("calibrate", "Calibrate", "Calculate every calibration step that is not up to date"),
+    ("fit", "Fit all", "Fit all constructs"),
     ("report", "Report", "Write the PDF report"),
 )
 
@@ -59,33 +62,63 @@ def states(study: Study, reported: str, now: str) -> dict[str, tuple[str, str]]:
 
 
 class StepBar(QWidget):
-    """Load, Gate, Calibrate, Fit, Report: what is done. The next step is in bold."""
+    """Load, Gate, Calibrate, Fit, Report: the next one is blue.
+
+    The first button goes through all of them; it emits ``"all"``.
+    """
 
     chosen = Signal(str)
     asked = Signal()  # show the findings
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        row = FlowLayout(self, gap=2)
-        self.buttons: dict[str, QPushButton] = {}
-        for key, text, tip in STEPS:
-            b = self.buttons[key] = QPushButton(text)
-            b.setToolTip(tip)
-            b.clicked.connect(lambda _=False, k=key: self.chosen.emit(k))
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(1)
+        self.all = QPushButton("Full pipeline")
+        self.all.setObjectName("primary")
+        self.all.setToolTip("Load, gate, calibrate and fit in one go. Files that are loaded are used.")
+        self.all.clicked.connect(lambda: self.chosen.emit("all"))
+        row.addWidget(self.all)
+        row.addSpacing(8)
+        self.buttons: dict[str, QToolButton] = {}
+        for key, text, _ in STEPS:
+            if key == "fit":
+                self.one = self._button("one", "Fit selected")
+                self.one.setToolTip("Fit the selected constructs")
+                row.addWidget(self.one)
+            b = self.buttons[key] = self._button(key, text)
             row.addWidget(b)
         self.findings = QPushButton()
+        self.findings.setObjectName("flat")
         self.findings.setToolTip("Possible problems with the files, controls or detectors")
         self.findings.clicked.connect(self.asked)
         row.addWidget(self.findings)
 
+    def _button(self, key: str, text: str) -> QToolButton:
+        b = QToolButton(text=text, objectName="step")
+        b.setIconSize(QSize(WIDTH, 16))
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        b.clicked.connect(lambda: self.chosen.emit(key))
+        return b
+
+    def show_icons(self) -> None:
+        self.all.setIcon(icon("all", "#ffffff"))
+        for key, b in {**self.buttons, "one": self.one}.items():
+            b.setIcon(icon(key, "link" if b.property("place") == "next" else "text"))
+
     def show_states(self, now: dict[str, tuple[str, str]]) -> None:
+        """Counts are written out only where something is left to do."""
         following = next((k for k, *_ in STEPS if now[k][0] != "done"), None)
-        for i, (key, text, _) in enumerate(STEPS, 1):
-            b, words = self.buttons[key], now[key][1]
-            b.setText(f"{i}. {text}{f' ({words})' if words else ''}")
-            font = b.font()
-            font.setBold(key == following)
-            b.setFont(font)
+        for key, text, tip in STEPS:
+            b, (state, words) = self.buttons[key], now[key]
+            b.setText(f"{text} ({words})" if state in ("part", "stale") else text)
+            b.setToolTip(f"{tip}. Now: {words}" if words else tip)
+            place = "next" if key == following else "done" if state else "later"
+            if b.property("place") != place:
+                b.setProperty("place", place)
+                restyle(b)
+                b.setIcon(icon(key, "link" if place == "next" else "text"))
 
     def show_findings(self, findings) -> None:
         serious = sum(f.level != "note" for f in findings)

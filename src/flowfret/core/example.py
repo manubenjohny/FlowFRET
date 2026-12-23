@@ -147,11 +147,15 @@ def experiment(
     return t
 
 
+FOLDERS = ("20260302_example", "20260309_example")
+
+
 def tutorial_data(folder: Path) -> Path:
-    """Two days with different detector settings, for the tutorial."""
+    """Two folders, recorded with different detector settings, for the tutorial."""
     kds = {"Strong": 3000.0, "Medium": 12000.0, "Weak": 40000.0}
     part = folder.with_name(f"{folder.name}.part")
-    for k, t in enumerate((Truth(), Truth(ra1=0.11, rd1=1.9, g=0.031, f=1.7)), 1):
-        names = {f"Ven-{name}+Cer-Partner-{r}": kd for name, kd in kds.items() for r in (1, 2)}
-        experiment(part / f"Day {k}", t, names, n=10000, spread=0.02, seed=k)
+    truths = (Truth(), Truth(ra1=0.11, rd1=1.9, g=0.031, f=1.7))
+    for k, (name, t) in enumerate(zip(FOLDERS, truths, strict=True), 1):
+        names = {f"Ven-{who}+Cer-Partner-{r}": kd for who, kd in kds.items() for r in (1, 2)}
+        experiment(part / name, t, names, n=10000, spread=0.02, seed=k)
     return part.replace(folder)

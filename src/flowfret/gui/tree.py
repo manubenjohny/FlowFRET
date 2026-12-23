@@ -11,8 +11,7 @@ from ..core.experiment import DataFile, Experiment
 from ..core.export import shared_start
 from ..core.naming import CATEGORIES, CONSTRUCTS, RED_ONLY
 from ..core.study import Study
-from .plots import SymbolHeader, readable
-from .theme import quality_color
+from .plots import SymbolHeader, range_text, readable
 
 ROLE = Qt.ItemDataRole.UserRole  # a DataFile, or the category of a group
 SET = ROLE + 1  # the data set a group or data-set row stands for
@@ -25,8 +24,8 @@ class FileTree(QTreeWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setHeader(SymbolHeader(self))
-        self.setHeaderLabels(["File", "Cells", "Kd", "Fit"])
+        self.setHeader(SymbolHeader(self, right=True))
+        self.setHeaderLabels(["File", "Cells", "Kd", "95% range"])
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
@@ -35,9 +34,10 @@ class FileTree(QTreeWidget):
         self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.header().setStretchLastSection(False)
         self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.header().resizeSection(1, 62)
-        self.header().resizeSection(2, 72)
-        self.header().resizeSection(3, 74)
+        self.header().resizeSection(1, 52)
+        self.header().resizeSection(2, 68)
+        self.header().resizeSection(3, 100)
+        self.setMinimumWidth(340)  # the names stay readable
         self.groups: list[QTreeWidgetItem] = []
         self._folded: set[tuple] = set()
         self._filter = ""
@@ -56,6 +56,7 @@ class FileTree(QTreeWidget):
     def _heading(self, parent, text: str, exp: Experiment, category: str | None) -> QTreeWidgetItem:
         g = QTreeWidgetItem(parent, [text])
         g.setData(0, ROLE, category)
+        g.setFirstColumnSpanned(True)
         g.setData(0, SET, exp)
         flags = Qt.ItemFlag.ItemIsEnabled
         g.setFlags(flags | Qt.ItemFlag.ItemIsDropEnabled if category else flags)
@@ -77,7 +78,7 @@ class FileTree(QTreeWidget):
         first = None
         for exp in study.sets:
             parent = self
-            if len(study.sets) > 1:
+            if len(study.sets) > 1 or (exp.name and exp.all_files()):
                 parent = self._heading(self, exp.name, exp, None)
             for c in CATEGORIES:
                 files = exp.files[c]
@@ -95,7 +96,7 @@ class FileTree(QTreeWidget):
                         | Qt.ItemFlag.ItemIsSelectable
                         | Qt.ItemFlag.ItemIsDragEnabled
                     )
-                    for col in (1, 2):
+                    for col in (1, 2, 3):
                         it.setTextAlignment(col, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     if f.uid in keep:
                         it.setSelected(True)
@@ -137,13 +138,8 @@ class FileTree(QTreeWidget):
                     limit = f.fit.undetected
                     kd = f"> {readable(f.fit.ci[0][0])}" if limit else readable(f.fit.kd)
                     it.setText(2, f"{kd}{' *' if old else ''}")
-                    it.setText(3, f.fit.verdict)
-                    if f.fit.quality:
-                        it.setForeground(3, quality_color(f.fit.quality))
-                    tips = [f.fit.note] if f.fit.note else []
-                    tips += ["* Gates, limits or calibration changed after this fit"] if old else []
-                    for col in (2, 3):
-                        it.setToolTip(col, "\n".join(tips))
+                    it.setText(3, range_text(f.fit))
+                    it.setToolTip(2, "* Gates, limits or calibration changed after this fit" if old else "")
                 else:
                     it.setText(2, "")
                     it.setText(3, "")

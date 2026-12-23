@@ -202,7 +202,7 @@ class FitDialog(QDialog):
 
     def _choice(self, lay, title: str, options, now: str) -> QButtonGroup:
         row, group = QHBoxLayout(), QButtonGroup(self)
-        row.setSpacing(4)
+        row.setSpacing(14)
         label = QLabel(pretty(title))
         label.setMinimumWidth(60)
         row.addWidget(label)

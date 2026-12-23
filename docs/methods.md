@@ -121,12 +121,12 @@ directly, with these differences:
 
 - The plateaus are held, because such a file cannot show them. A free fit takes the typical
   plateaus of the other constructs of the analysis, or the default Emax if there are none. The
-  note below the Kd says which values were assumed.
+  log says which values were assumed.
 - Every cell counts by the precision of its E, also cells with E_D below zero. Leaving those out,
   as the ordinary fit does, makes a pair that does not bind look like a weak binder.
 
-If the interval of Ka includes zero, the result is **no binding**. The Kd shown is then the lower
-limit of its interval, and the Kd column of exported tables is empty while *Kd_lo* and *Ka_hi* hold
+If the interval of Ka includes zero, no binding was detected. The Kd shown is then the lower
+limit of its interval, as *> 150,000*, and the Kd column of exported tables is empty while *Kd_lo* and *Ka_hi* hold
 the limits.
 
 Ka depends on the assumed plateau: with weak binding only the product Ka · Emax is measured. No
@@ -151,25 +151,23 @@ errors, and the largest source is named. The Kd itself stays.
 With one file per control, differences between preparations cannot be seen. The log says which
 controls this concerns.
 
-### Quality of a fit
+### Range of Kd
 
-| Word | Width of the 95% interval of Kd | Kd from E_A against Kd from E_D |
-|---|---|---|
-| good | up to 1.5-fold | within 1.25-fold |
-| check | up to 3-fold | within 2-fold |
-| unreliable | wider | further apart |
+The range beside each Kd is its 95% interval. It comes from the scatter of the cells or, once
+**Add calibration error to the Kd ranges** was used, from that and the calibration together. The shaded
+area around a curve lies between the curves for the two ends of this range, with the plateaus as fitted.
 
-The worse of the two counts. A Kd is also unreliable if a plateau lies above 1 or the fit
-reports another problem. These two signs separated right from wrong fits best in
-simulations; the number of cells and the range alone said little. In 1,800 simulated free fits,
-Kd was wrong by more than 1.5-fold in 2% of those called good, 27% of check and 58% of unreliable.
+In simulations the width of this interval, and how far Kd from E_A lies from Kd from E_D, separated
+right from wrong fits best; the number of cells alone said little. In 1,800 free fits, Kd was wrong
+by more than 1.5-fold in 2% of the files with an interval up to 1.5-fold wide and curves within
+1.25-fold, in 27% of those up to 3-fold and 2-fold, and in 58% of the others. The log gives the
+distance of the two curves when it exceeds 1.25-fold.
 
-*Weak* and *no binding* replace these words when little is bound ([above](#weak-binding-and-ka)).
-Then the assumed plateau matters: Kd was wrong by more than 1.5-fold in 54% of the weak results of
-free fits, where a default Emax was assumed, but in 1% with the right plateaus held.
+When little is bound ([above](#weak-binding-and-ka)) the assumed plateau matters: Kd was wrong by
+more than 1.5-fold in 54% of the weak results of free fits, where a default Emax was assumed, but in
+1% with the right plateaus held.
 
-These words cannot see a wrong held plateau, a wrong calibration or the difference between
-replicates.
+The range cannot see a wrong held plateau or the difference between replicates.
 
 ## Trying other values
 

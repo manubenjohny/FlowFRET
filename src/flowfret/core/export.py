@@ -22,7 +22,7 @@ from .study import Study
 SUMMARY = (
     "Data_set", "File", "Kd", "Kd_lo", "Kd_hi", "Ka", "Ka_lo", "Ka_hi", "Kd_total_lo", "Kd_total_hi",
     "EAmax", "EAmax_lo", "EAmax_hi", "EDmax", "EDmax_lo", "EDmax_hi", "nD_nA", "Cells", "Fit", "Model",
-    "Options", "Quality", "Outdated", "Note",
+    "Options", "Outdated",
 )  # fmt: skip
 
 
@@ -54,9 +54,7 @@ def summary(exp: Study | Experiment, files: Sequence[DataFile]) -> tuple[list[st
                 r.mode,
                 r.model,
                 r.options,
-                r.verdict,
                 outdated,
-                r.note,
             ]
         )
     return [*SUMMARY[:2], *labels, *SUMMARY[2:]], rows
@@ -196,6 +194,15 @@ def fit_curve(r: FitResult, side: str, x: np.ndarray) -> np.ndarray | None:
     return top * (ea if side == "ea" else ed)
 
 
+def kd_band(r: FitResult, side: str, x: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """The curves for the ends of the 95% range of Kd, with the plateaus as fitted."""
+    lo, hi = r.kd_range
+    if not (r.kd > 0 and hi == hi):
+        return None
+    curves = [fit_curve(replace(r, kd=max(k, 1e-3 * r.kd)), side, x) for k in (lo, hi)]
+    return None if curves[0] is None else (curves[0], curves[1])
+
+
 def draw(ax, exp, f: DataFile, side: str, style: str, xlim, ylim, dpi: float = DOTS_DPI) -> None:
     """One file. The cells are a 600 dpi picture; lines, medians and text stay vectors."""
     from matplotlib.collections import LineCollection
@@ -224,6 +231,9 @@ def draw(ax, exp, f: DataFile, side: str, style: str, xlim, ylim, dpi: float = D
             ax.plot(scaled(mx), my, "o", ms=3, mfc="#ffffff", mec="#191919", mew=0.8)
     grid = np.linspace(xlim[0] if look.log_x else max(xlim[0], 0), xlim[1], 500)
     ys = fit_curve(f.fit, side, 10**grid if look.log_x else grid)
+    band = kd_band(f.fit, side, 10**grid if look.log_x else grid) if look.kd_band else None
+    if band is not None:
+        ax.fill_between(grid, *band, color=FIT_COLOR, alpha=0.22, lw=0)
     if ys is not None:
         ax.plot(grid, ys, color=FIT_COLOR, lw=1.5)
     ax.set(xlim=xlim, ylim=ylim)
@@ -241,7 +251,7 @@ def _grid(cols: int, rows: int, title: str = ""):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
-    (w, h), (left, right, dx) = AXES_CM, (1.8, 0.5, 2.0)
+    (w, h), (left, right, dx) = AXES_CM, (1.8, 0.8, 2.0)
     top, bottom, dy = (1.8 if title else 0.9), 1.4, 1.8
     fw = left + cols * w + (cols - 1) * dx + right
     fh = bottom + rows * h + (rows - 1) * dy + top
@@ -290,7 +300,8 @@ def figure_all(exp, files: Sequence[DataFile], side: str, style: str, xlim, ylim
         if progress:
             progress(k / n, f"Drawing {k + 1} of {n}")
         draw(axes[k], exp, f, side, style, xlim, ylim)
-        axes[k].set_title(short(exp.label(f)), fontsize=7)
+        folder = f"\n{short(exp.set_name(f))}" if getattr(exp, "many", False) else ""
+        axes[k].set_title(short(f.name) + folder, fontsize=7)
     for ax in axes[n:]:
         ax.remove()
     return fig

@@ -39,7 +39,7 @@ class FitResult:
     options: str = ""
     n_cells: int = 0
     note: str = ""
-    quality: str = ""  # one of QUALITY; empty for typed values and held Kd
+    quality: str = ""  # one of QUALITY, only used inside the program; empty for typed values and held Kd
     plateau_effect: float = np.nan  # held plateaus: change of Kd if they were 10% higher
     # 95% range of Kd and Ka with the error of the calibration, and what adds most to it
     kd_total: np.ndarray = field(default_factory=lambda: np.full(2, np.nan))
@@ -62,9 +62,13 @@ class FitResult:
         return self.note.startswith((WEAK_NOTE, NONE_NOTE))
 
     @property
-    def verdict(self) -> str:
-        """The quality in words: a file without binding is a result, not a bad fit."""
-        return "no binding" if self.undetected and self.quality == "weak" else self.quality
+    def kd_range(self) -> tuple[float, float]:
+        """95% range of Kd, with the error of the calibration once that was added.
+        NaN if it is unknown or, without detectable binding, has no upper end."""
+        lo, hi = self.kd_total if np.isfinite(self.kd_total[0]) else self.ci[0]
+        if self.undetected or not (np.isfinite([lo, hi]).all() and hi > lo):
+            return np.nan, np.nan
+        return max(float(lo), 0.0), float(hi)
 
 
 def options_label(o: FitSettings) -> str:
@@ -437,7 +441,7 @@ def _kd_from(p: _Problem, kd_from: str, kd, ea_max, ed_max) -> float:
 
 def _judge(p: _Problem, kd_from: str, kd, plateaus, free: bool, interval) -> tuple[list[str], str]:
     """Reasons to doubt a Kd. The two signs used here are the ones that told right from
-    wrong fits in simulations; see "Quality of a fit" in docs/methods.md."""
+    wrong fits in simulations; see "Range of Kd" in docs/methods.md."""
     ea_max, ed_max = plateaus
     reasons, grade = [], 0
     lo, hi = interval

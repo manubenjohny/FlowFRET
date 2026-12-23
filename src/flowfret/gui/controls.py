@@ -12,16 +12,21 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLayout,
     QListWidget,
+    QMenu,
     QPushButton,
     QRadioButton,
     QSizePolicy,
     QSlider,
+    QToolButton,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )  # fmt: skip
 
 from ..core.render import colormap
@@ -85,18 +90,24 @@ class FlowLayout(QLayout):
         return size
 
     def _place(self, rect: QRect, dry: bool = False) -> int:
-        x, y, line = rect.x(), rect.y(), 0
+        lines, x = [[]], 0
         for it in self.items:
             if it.isEmpty():  # hidden
                 continue
             hint = it.sizeHint()
-            if x > rect.x() and x + hint.width() > rect.right() + 1:
-                x, y, line = rect.x(), y + line + 5, 0
-            if not dry:
-                it.setGeometry(QRect(QPoint(x, y), hint))
+            if x and x + hint.width() > rect.width():
+                lines.append([])
+                x = 0
+            lines[-1].append((it, x, hint))
             x += hint.width() + self.gap
-            line = max(line, hint.height())
-        return y + line - rect.y()
+        y = rect.y()
+        for line in lines:
+            height = max((hint.height() for *_, hint in line), default=0)
+            if not dry:
+                for it, x, hint in line:
+                    it.setGeometry(QRect(QPoint(rect.x() + x, y + (height - hint.height()) // 2), hint))
+            y += height + 5
+        return y - 5 - rect.y()
 
 
 def choice(text: str, tip: str, one_of: bool = False) -> QAbstractButton:
@@ -104,6 +115,55 @@ def choice(text: str, tip: str, one_of: bool = False) -> QAbstractButton:
     b = (QRadioButton if one_of else QCheckBox)(text)
     b.setToolTip(tip)
     return b
+
+
+def toggle(text: str, tip: str = "") -> QToolButton:
+    """A flat button that stays down while it is on."""
+    b = QToolButton(text=text, checkable=True)
+    b.setToolTip(tip)
+    return b
+
+
+class Segment(QFrame):
+    """One of several, side by side in a thin frame."""
+
+    def __init__(self, options, chosen, parent=None):
+        """``options``: (key, text, tip); ``chosen`` is called with the key of a pressed button."""
+        super().__init__(parent)
+        self.setObjectName("segment")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(1, 1, 1, 1)
+        lay.setSpacing(1)
+        group = QButtonGroup(self)
+        self.buttons: dict[str, QToolButton] = {}
+        for key, text, tip in options:
+            b = self.buttons[key] = toggle(text, tip)
+            group.addButton(b)
+            b.clicked.connect(lambda _=False, k=key: chosen(k))
+            lay.addWidget(b)
+
+
+class MoreButton(QToolButton):
+    """A button that opens a small sheet with further controls."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent, text=text)
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.sheet = QWidget()
+        self.rows = QGridLayout(self.sheet)
+        self.rows.setContentsMargins(14, 10, 14, 10)
+        self.rows.setVerticalSpacing(9)
+        self.rows.setHorizontalSpacing(12)
+        menu, action = QMenu(self), QWidgetAction(self)
+        action.setDefaultWidget(self.sheet)
+        menu.addAction(action)
+        self.setMenu(menu)
+
+    def add(self, *widgets) -> None:
+        """One widget over the whole width, or a label and its control."""
+        r = self.rows.rowCount()
+        for c, w in enumerate(widgets):
+            self.rows.addWidget(w, r, c, 1, 1 if len(widgets) > 1 else 2)
 
 
 def swatch(name: str) -> QIcon:
@@ -138,62 +198,62 @@ class PlotBar(QWidget):
         super().__init__(parent)
         self.look = look
         self._busy = False
-        flow = FlowLayout(self)
+        self.flow = flow = FlowLayout(self, gap=4)
         policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
 
-        self.styles: dict[str, QAbstractButton] = {}
-        group = QButtonGroup(self)
-        for key, text, tip in (
+        styles = Segment((
             ("dots", "Dots", "Every cell as a dot; crowded regions look darker"),
             ("density", "Density", "Dots coloured by how many cells are near"),
             ("contours", "Contours", "Areas of equal density; several files are shown as outlines"),
-        ):
-            b = self.styles[key] = choice(text, tip, one_of=True)
-            group.addButton(b)
-            b.clicked.connect(lambda _=False, k=key: self._style(k))
-        self.norm_x = choice("X-normalised", "Density relative to the peak at the same concentration, so "
+        ), self._style)  # fmt: skip
+        self.styles = styles.buttons
+        flow.addWidget(styles)
+        self.norm_x = toggle("X-normalised", "Density relative to the peak at the same concentration, so "
                                            "sparse concentrations show as well as crowded ones")  # fmt: skip
         self.norm_x.clicked.connect(self._norm_x)
-        flow.addWidget(self._group("Cells:", *self.styles.values(), self.norm_x))
+        flow.addWidget(self.norm_x)
 
         self.toggles: dict[str, QAbstractButton] = {}
         for key, text, tip in (
             ("lines", "Contour lines", "Lines of equal density over the cells"),
+            ("kd_band", "Kd range", "Shade the curves between the ends of the 95% range of Kd"),
             ("medians", "Medians", "Median of the cells in steps of the binding curve, on the FRET plots"),
             ("log_x", "Log concentration", "On the FRET plots"),
         ):
-            b = self.toggles[key] = choice(text, tip)
+            b = self.toggles[key] = toggle(text, tip) if key in ("kd_band", "medians") else choice(text, tip)
             b.clicked.connect(lambda on, k=key: self._toggle(k, on))
-        flow.addWidget(self._group("", self.toggles["lines"], self.toggles["medians"], self.toggles["log_x"]))
+        flow.addWidget(self.toggles["kd_band"])
+        flow.addWidget(self.toggles["medians"])
 
         self.opacity, self.size = QSlider(Qt.Orientation.Horizontal), QSlider(Qt.Orientation.Horizontal)
         self.opacity.setRange(0, 100)
-        self.opacity.setFixedWidth(110)
+        self.opacity.setFixedWidth(90)
         self.opacity.setToolTip("Opacity of one dot. Overlapping dots add up. All the way left hides them.")
         self.size.setRange(2, 20)  # half points
-        self.size.setFixedWidth(64)
+        self.size.setFixedWidth(80)
         self.size.setToolTip("Size of a dot")
         self.percent = QLabel()
         self.percent.setFixedWidth(self.percent.fontMetrics().horizontalAdvance("100% ") + 2)
         self.opacity.valueChanged.connect(self._opacity)
         self.size.valueChanged.connect(self._size)
-        flow.addWidget(self._group("Opacity:", self.opacity, self.percent))
-        flow.addWidget(self._group("Dot size:", self.size))
-
+        flow.addWidget(self._group("Opacity", self.opacity, self.percent))
+        flow.addWidget(self._group("Dot size", self.size))
         self.colors = ColorBox(look.colormap)
-        self.colors.setToolTip("Colours from sparse to crowded, for one file")
+        self.colors.setToolTip("Colours from sparse to crowded, for one file. Dots change to density.")
         self.colors.activated.connect(self._color)
-        self.color_group = self._group("Colours:", self.colors)
-        flow.addWidget(self.color_group)
+        flow.addWidget(self._group("Colours", self.colors))
+        self.more = MoreButton("More")
+        self.more.setToolTip("Contour lines, axes and which plots to show")
+        self.more.add(self.toggles["lines"])
+        self.more.add(self.toggles["log_x"])
         self.show_look(look)
 
     def _group(self, title: str, *widgets) -> QWidget:
         box = QWidget()
-        box.setMinimumHeight(24)
         lay = QHBoxLayout(box)
-        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setContentsMargins(8, 5, 4, 5)
         lay.setSpacing(6)
         label = QLabel(title)
         label.setVisible(bool(title))
@@ -215,7 +275,6 @@ class PlotBar(QWidget):
         self._show_percent(opacity)
         self.size.setValue(round(look.dot_size * 2))
         self.size.setEnabled(look.style != "contours")
-        self.color_group.setEnabled(not dots)
         self.colors.choose(look.colormap)
         self._busy = False
 
@@ -258,28 +317,29 @@ class PlotBar(QWidget):
             self.look_changed.emit()
 
     def _color(self) -> None:
+        """Plain dots have no density to colour, so a choice of colours shows it."""
         self.look.colormap = self.colors.currentData()
-        self.look_changed.emit()
+        if self.look.style == "dots":
+            self.look.style = "density"
+        self._changed()
 
 
 class StartPage(QWidget):
     """Shown while no files are loaded: the ways to begin, and the last projects."""
 
-    def __init__(self, load, open_project, open_path, example, parent=None):
+    def __init__(self, load, pipeline, open_project, open_path, example, parent=None):
         super().__init__(parent)
         self.open_path = open_path
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 20, 24, 20)
-        text = QLabel(
-            "No files loaded. Load a folder with FCS files or open a project. "
-            "Files and folders can also be dropped here."
-        )
+        text = QLabel("No files loaded. Files and folders can also be dropped here.")
         text.setWordWrap(True)
         lay.addWidget(text)
         row = FlowLayout(gap=6)
-        for text, slot in (("Load folder…", load), ("Open project…", open_project),
-                           ("Open example data", example)):  # fmt: skip
+        for text, slot in (("Full pipeline…", pipeline), ("Load folder…", load),
+                           ("Open project…", open_project), ("Open example data", example)):  # fmt: skip
             b = QPushButton(text)
+            b.setObjectName("primary" if slot == pipeline else "")
             b.clicked.connect(lambda _=False, s=slot: s())
             row.addWidget(b)
         lay.addLayout(row)

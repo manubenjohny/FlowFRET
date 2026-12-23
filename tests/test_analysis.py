@@ -1,9 +1,11 @@
 """The analysis must return the numbers a synthetic experiment was made with."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from flowfret.core import calibration, gating, pipeline
+from flowfret.core import calibration, export, gating, overview, pipeline
 from flowfret.core.binding import MODELS
 from flowfret.core.experiment import Cancelled
 from flowfret.core.fitting import EMAX_ONLY, FREE, KD_ONLY, FitError, fit_cells, shared_plateaus
@@ -106,7 +108,7 @@ def test_stoichiometric_model(n):
 
 def test_non_binder_and_too_few_cells():
     r = fit_cells(cells(emax=0.0), FREE, FitSettings())
-    assert r.undetected and r.verdict == "no binding" and r.ka_ci[0] <= 0 < r.ka_ci[1]
+    assert r.undetected and r.quality == "weak" and np.isnan(r.kd_range[0]) and r.ka_ci[0] <= 0 < r.ka_ci[1]
     with pytest.raises(FitError, match="cells to fit"):
         fit_cells(cells(size=3), FREE, FitSettings())
 
@@ -282,6 +284,14 @@ def test_quality_tells_good_from_doubtful_fits():
     assert fit_cells(cells(), EMAX_ONLY, FitSettings(), 5000).quality == ""
 
 
+def test_the_range_of_kd_takes_the_calibration_error_once_it_is_known():
+    r = fit_cells(cells(), FREE, FitSettings())
+    assert r.kd_range == tuple(r.ci[0]) and r.kd_range[0] < r.kd < r.kd_range[1]
+    r.kd_total = np.array([1000.0, 90_000.0])
+    assert r.kd_range == (1000, 90_000)
+    assert np.isnan(type(r)(kd=5000.0).kd_range).all()  # typed
+
+
 def flat(kd, seed, size=250, noise=0.03):
     """Cells of a weak binder or, for kd = 0, of a pair that does not bind."""
     rng = np.random.default_rng(seed)
@@ -293,11 +303,35 @@ def flat(kd, seed, size=250, noise=0.03):
 
 def test_no_binding_is_a_result_and_not_a_bad_fit():
     none = [fit_cells(flat(0, i), KD_ONLY, FitSettings(), 0, 0.4, 0.4) for i in range(10)]
-    assert sum(r.undetected and r.verdict == "no binding" for r in none) >= 8
+    assert sum(r.undetected and r.quality == "weak" and np.isnan(r.kd_range[0]) for r in none) >= 8
     assert all(r.ka_ci[1] < 1 / 150_000 for r in none)  # an upper limit of Ka
     weak = [fit_cells(flat(3e5, i), KD_ONLY, FitSettings(), 0, 0.4, 0.4) for i in range(10)]
-    assert sum(r.verdict == "weak" for r in weak) >= 8
+    assert sum(r.weak and not r.undetected for r in weak) >= 8
     assert np.median([r.ka for r in weak]) == pytest.approx(1 / 3e5, rel=0.3)
+
+
+def test_shaded_range_and_plot_of_all_values(fitted):
+    f = fitted.constructs[0]
+    x = np.linspace(0, 1e5, 50)
+    high, low = export.kd_band(f.fit, "ea", x)  # a small Kd gives the higher curve
+    mid = export.fit_curve(f.fit, "ea", x)
+    assert (low <= mid).all() and (mid <= high).all() and (low[1:] < high[1:]).all()
+    none = replace(f.fit, kd=2e5, ci=((1.5e5, np.inf), *f.fit.ci[1:]))
+    assert export.kd_band(none, "ea", x) is None
+    limit = overview.Value(f, "none", 1.5e5, np.nan, np.nan, True)
+    rows = [*overview.values(fitted, fitted.constructs), limit]
+    assert overview.limits(rows, log=False)[1] < 1.5e5 < overview.limits(rows, log=True)[1]
+    assert overview.limit_text(limit, "kd") == "> 150,000"
+    for what, bars, log in (("kd", False, True), ("kd", True, False), ("ka", False, False)):
+        assert len(overview.figure(rows, what, bars, log).axes) == 1
+
+
+def test_rows_of_several_folders_get_headings(fitted):
+    f = fitted.constructs[0]
+    rows = [overview.Value(f, n, 1.0, 0.9, 1.1, group=g) for n, g in (("a", "x"), ("b", "x"), ("a", "y"))]
+    y, heads, lines = overview.places(rows)
+    assert list(y) == [1, 2, 4] and heads == [(0, "x"), (3, "y")] and lines == 5
+    assert overview.places([replace(r, group="") for r in rows])[1] == []
 
 
 def test_ka_belongs_to_kd():

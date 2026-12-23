@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import textwrap
-from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -12,7 +11,6 @@ import numpy as np
 from .. import __version__
 from . import calibration, export, render
 from .experiment import Experiment, Progress, no_progress
-from .fitting import QUALITY
 from .naming import ACCEPTOR, CATEGORIES, DONOR
 from .settings import PlotSettings
 from .stats import prctile
@@ -20,13 +18,7 @@ from .study import Study
 
 A4 = (8.27, 11.69)
 DPI = 220
-COLORS = {
-    "good": "#2e7d4f",
-    "weak": "#4a5f7a",
-    "no binding": "#4a5f7a",
-    "check": "#b26a00",
-    "unreliable": "#b3261e",
-}
+WARNING = "#b3261e"
 PER_PAGE = 5  # constructs
 
 
@@ -76,8 +68,8 @@ class _Pages:
         fig.text(0.08, 0.025, f"FlowFRET {__version__}", fontsize=7, color="#666666")
         self.pdf.savefig(fig, dpi=DPI)
 
-    def table(self, heading: str, header, rows, widths, colors=None) -> None:
-        """Rows over as many pages as needed. ``colors``: text colour per (row, column)."""
+    def table(self, heading: str, header, rows, widths) -> None:
+        """Rows over as many pages as needed."""
         edges = 0.08 + 0.84 * np.concatenate([[0], np.cumsum(widths)]) / sum(widths)
         size = 55
         for a in range(0, max(len(rows), 1), size):
@@ -86,11 +78,10 @@ class _Pages:
             for x, text in zip(edges, header, strict=False):
                 fig.text(x, y, text, fontsize=7.5, weight="bold", va="center")
             _rule(fig, y - 0.008)
-            for r, row in enumerate(rows[a : a + size], a):
+            for row in rows[a : a + size]:
                 y -= 0.0152
-                for c, (x, text) in enumerate(zip(edges, row, strict=False)):
-                    color = (colors or {}).get((r, c), "#222222")
-                    fig.text(x, y, str(text), fontsize=7, va="center", color=color)
+                for x, text in zip(edges, row, strict=False):
+                    fig.text(x, y, str(text), fontsize=7, va="center", color="#222222")
             self.add(fig)
 
 
@@ -112,10 +103,14 @@ def _kd(t) -> str:
     return _number(t.kd) if t.kd else "–"
 
 
+def _range(t) -> str:
+    lo, hi = t.kd_range
+    return f"{_number(lo) or 0} to {_number(hi)}" if hi == hi else ""
+
+
 def _cover(pages: _Pages, study, title: str) -> None:
     fig = pages.new(title)
     fits = [f.fit for f in study.constructs if f.fit.kd]
-    grades = Counter(r.quality for r in fits if r.quality)
     lines = [
         f"Report made {datetime.now():%d %B %Y, %H:%M} with FlowFRET {__version__}",
         f"{len(study.sets)} data set{'s' if len(study.sets) != 1 else ''}, {len(study.all_files())} files, "
@@ -126,23 +121,15 @@ def _cover(pages: _Pages, study, title: str) -> None:
         fig.text(0.08, y, t, fontsize=9, color="#444444")
         y -= 0.02
     y -= 0.01
-    texts = ("The two curves agree and Kd is well determined",
-             "Little or no binding, which is a result: use Ka and its limits",
-             "Look at the plot before using this Kd",
-             "Do not use this Kd as it is")  # fmt: skip
-    for q, text in zip(QUALITY, texts, strict=True):
-        fig.text(0.08, y, f"{grades.get(q, 0)} {q}", fontsize=10, color=COLORS[q], weight="bold")
-        fig.text(0.27, y, text, fontsize=9)
-        y -= 0.022
     outdated = sum(study.fit_outdated(f) for f in study.constructs)
     if outdated:
         fig.text(0.08, y, f"{outdated} results are outdated: gates, limits or calibration changed after "
-                 "the fit.", fontsize=9, color=COLORS["unreliable"])  # fmt: skip
+                 "the fit.", fontsize=9, color=WARNING)  # fmt: skip
         y -= 0.022
     held = sum(r.mode == "Kd Only" for r in fits)
     if held:
-        fig.text(0.08, y, f"{held} Kd values were fitted with held plateaus. The quality "
-                 "assumes that those are right; Kd changes with them.", fontsize=9)  # fmt: skip
+        fig.text(0.08, y, f"{held} Kd values were fitted with held plateaus. Their ranges "
+                 "assume that those are right; Kd changes with them.", fontsize=9)  # fmt: skip
         y -= 0.022
     y -= 0.02
     fig.text(0.08, y, "Data sets", fontsize=11, weight="bold")
@@ -163,30 +150,29 @@ def _cover(pages: _Pages, study, title: str) -> None:
 
 
 def _results(pages: _Pages, study) -> None:
-    rows, colors, ranges = [], {}, set()
-    names = [study.label(f) for f in study.constructs]
+    rows, ranges = [], set()
+    names, before = [f.name for f in study.constructs], None
     skip = export.shared_start(names)
     for r, f in enumerate(study.constructs):
+        folder = study.set_name(f)
+        if study.many and folder != before:
+            rows.append([export.short(folder, 60), *[""] * 8])
+            before = folder
         t = f.fit
         total = bool(np.isfinite(t.kd_total[0]))
-        lo, hi = t.kd_total if total else t.ci[0]
-        interval = f"{_number(lo)} to {_number(hi)}" if np.isfinite([lo, hi]).all() and hi > lo else ""
+        interval = _range(t)
         ranges |= {total} if interval else set()
         ka = [export.scientific(v) for v in (t.ka, *(t.ka_total if total else t.ka_ci))]
-        name = export.short(names[r][skip:], 30)
+        name = export.short(names[r][skip:], 28)
         cells = f"{study.n_cells(f):,}" if f.events and study.ready(f) else ""
         rows.append([name, _kd(t), interval, ka[0] if t.kd else "", f"{ka[1]} to {ka[2]}" if ka[1] else "",
                      _number(t.ea_max), _number(t.ed_max), cells,
-                     t.verdict if t.quality else t.mode])  # fmt: skip
-        if t.quality:
-            colors[r, 8] = COLORS[t.quality]
+                     t.mode])  # fmt: skip
     kind = "with calibration" if ranges == {True} else "95% interval"
     header = ["Construct", "$K_d$ (a.u.)", kind, "$K_a$ (1/a.u.)", kind, r"$E_\mathrm{A,max}$",
-              r"$E_\mathrm{D,max}$", "Cells", "Result"]  # fmt: skip
+              r"$E_\mathrm{D,max}$", "Cells", "Fit"]  # fmt: skip
     title = f"Results: {export.short(names[0][:skip], 44)}…" if skip else "Results"
-    pages.table(title, header, rows, (34, 10, 18, 13, 26, 8, 8, 7, 12), colors)
-    notes = [(study.label(f), f.fit.note) for f in study.constructs if f.fit.note]
-    _text(pages, "Remarks on fits", [f"{export.short(n, 60)}: {t}" for n, t in notes])
+    pages.table(title, header, rows, (31, 10, 22, 14, 30, 8, 8, 7, 9))
 
 
 def _cloud(ax, x, y, look: PlotSettings, xlabel: str, ylabel: str) -> None:
@@ -308,9 +294,8 @@ def _curves(pages: _Pages, study, files) -> None:
         t = f.fit
         fig.text(0.08, y + 0.122, export.short(study.label(f), 70), fontsize=8.5, weight="bold")
         value = f"$K_d$ {'' if t.undetected else '= '}{_kd(t)}" if t.kd else "not fitted"
-        mark = f"{value}   {t.verdict}"
-        fig.text(0.92, y + 0.122, mark, fontsize=8.5, ha="right",
-                 color=COLORS.get(t.quality, "#222222"))  # fmt: skip
+        value += f" ({_range(t)})" if _range(t) else ""
+        fig.text(0.92, y + 0.122, value, fontsize=8.5, ha="right", color="#222222")
         for k, (side, x) in enumerate((("ea", c.dfree), ("ed", c.afree))):
             ax = fig.add_axes([0.12 + k * 0.44, y, 0.36, 0.108])
             x = x[np.isfinite(x)]

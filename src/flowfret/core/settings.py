@@ -125,6 +125,7 @@ class PlotSettings:
     norm_x: bool = False  # density relative to the peak at the same concentration
     lines: bool = False  # contour lines over the cells
     medians: bool = False  # binned medians over the cells
+    kd_band: bool = True  # curves between the ends of the Kd range, shaded
     opacity: float = 0.25  # of one dot; overlapping dots add up
     density_opacity: float = 0.9  # the same for density colours and contours
     dot_size: float = 3.0  # points on the screen

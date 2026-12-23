@@ -1,15 +1,19 @@
 """The window, driven the way a person would, on synthetic data."""
 
+import re
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 pytest.importorskip("pytestqt")
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QTextBrowser
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QPushButton, QTextBrowser
 
 import synth
 from flowfret.core import pipeline, project, render
 from flowfret.core.experiment import Cancelled
+from flowfret.core.study import Study
 from flowfret.gui import dialogs, fitting, forms, gating, jobs, main, plots, recovery, red
 from flowfret.gui.plots import Cloud, CloudPlot
 
@@ -69,7 +73,7 @@ def test_folder_to_fit(window, data, monkeypatch, tmp_path, qtbot):
     kd = window.exp.constructs[0].fit.kd
     assert kd == pytest.approx(8000, rel=0.12)
     assert window.table.rowCount() == 3 and window.fit_edits["kd"].value() == kd
-    assert window.windowTitle().startswith("New analysis *")
+    assert window.windowTitle().startswith(f"{data.name} *") and window.exp.name == data.name
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "p.ffproj"), ""))
     assert window.save_project() and not window.unsaved
     assert project.load(tmp_path / "p.ffproj").constructs[0].fit.kd == kd
@@ -90,6 +94,27 @@ def test_full_pipeline(window, data, monkeypatch):
     assert f.fit.kd == pytest.approx(8000, rel=0.12)
 
 
+def test_full_pipeline_is_offered_where_work_starts(window, data, monkeypatch):
+    accept(monkeypatch, dialogs.LoadDialog)
+    accept(monkeypatch, gating.GateWindow)
+    accept(monkeypatch, fitting.FitDialog)
+    folders = []
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: folders.append(1) or str(data))
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: 0)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("asked about the loaded files"))
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: next(
+        b for b in box.buttons() if b.text() == "Automatic"))  # fmt: skip
+    fitted = lambda: [bool(f.fit.kd) for f in window.exp.constructs]  # noqa: E731
+    start = [b for b in window.start.findChildren(QPushButton) if b.text().startswith("Full pipeline")]
+    start[0].click()
+    assert len(fitted()) == 3 and all(fitted()) and len(folders) == 1
+    window._use(Study(window.settings, window.say), None)
+    window.load_folder()
+    assert len(fitted()) == 3 and not any(fitted())
+    window.steps.all.click()  # the loaded files, without asking for them again
+    assert len(fitted()) == 3 and all(fitted()) and len(folders) == 2
+
+
 def test_every_category_can_be_shown(ready, qtbot):
     for cat, files in ready.exp.files.items():
         if not files:
@@ -100,10 +125,20 @@ def test_every_category_can_be_shown(ready, qtbot):
             ready.checks[key].toggle()
         for b in (*ready.bar.styles.values(), ready.bar.norm_x, *ready.bar.toggles.values()):
             b.click()
-        qtbot.wait(40)
-        assert ready.shown == cat and ready.raw[0].image.image is not None
+        assert ready.shown == cat
+        qtbot.waitUntil(lambda: ready.raw[0].image.image is not None, timeout=5000)
     ready.checks["raw"].setChecked(False)
     assert ready.raw_box.isHidden()
+
+
+def test_calibration_buttons_say_what_they_do(ready):
+    b = ready.cal_buttons["background"]
+    assert ready.exp.status["background"] and b.text() == "Recalculate"
+    ready.exp.status["background"] = ""
+    ready.refresh()
+    assert b.text() == "Calculate"
+    b.click()
+    assert ready.exp.status["background"] == "done" and b.text() == "Recalculate"
 
 
 def test_editing_values(ready):
@@ -338,7 +373,7 @@ def test_missing_controls_do_not_break_the_window(window, data, monkeypatch):
     told = []
     monkeypatch.setattr(QMessageBox, "information", lambda *a: told.append(a[2]))
     window.fit_all()
-    assert "calibration first" in told[0]
+    assert "Calibrate first" in told[0]
 
 
 def test_look_of_the_cells(ready, qtbot):
@@ -367,10 +402,17 @@ def test_look_of_the_cells(ready, qtbot):
     n = len(p._extras)
     bar.toggles["medians"].click()
     assert len(p._extras) == n - 1
+    bar.toggles["kd_band"].click()
+    assert len(p._extras) == n - 2 and not look.kd_band
+    bar.size.setValue(12)
+    assert look.dot_size == 6
     bar.styles["contours"].click()
     bar.colors.setCurrentIndex(bar.colors.findData("jet"))
     bar.colors.activated.emit(0)
-    assert look.colormap == "jet" and picture().any()
+    assert look.colormap == "jet" and look.style == "contours" and picture().any()
+    bar.styles["dots"].click()
+    bar.colors.activated.emit(0)  # dots have no density to colour
+    assert look.style == "density"
 
 
 def test_limits_typed_on_the_plot(ready, qtbot):
@@ -443,7 +485,7 @@ def test_finding_files_and_start_page(ready, window):
 def test_results_have_room_and_the_arrangement_is_kept(ready, qtbot):
     qtbot.wait(60)
     docks = {d.windowTitle(): d for d in ready.findChildren(main.QDockWidget)}
-    assert docks["Results and log"].height() > 0.24 * ready.height()
+    assert 0.18 < docks["Results and log"].height() / ready.height() < 0.29
     ready.resizeDocks([docks["Files"]], [420], Qt.Orientation.Horizontal)
     qtbot.wait(40)
     width = docks["Files"].width()
@@ -491,7 +533,7 @@ def days(window, monkeypatch, tmp_path):
     """The tutorial data, loaded, gated and calibrated through the window."""
     accept(monkeypatch, dialogs.LoadDialog)
     window.open_example()
-    assert [e.name for e in window.study.sets] == ["Day 1", "Day 2"]
+    assert [e.name for e in window.study.sets] == ["20260302_example", "20260309_example"]
     assert window.auto_gate_all() and window.calibrate()
     return window
 
@@ -521,7 +563,7 @@ def test_data_sets_in_the_window(days, monkeypatch, qtbot, tmp_path):
     days.move_files([pair[1]], "Constructs", 0, a)
     assert a.constructs[0] is pair[1]
     days.undo()
-    monkeypatch.setattr(main.QInputDialog, "getItem", lambda *_a: ("Day 1", True))
+    monkeypatch.setattr(main.QInputDialog, "getItem", lambda *_a: ("20260302_example", True))
     days.study.active = b
     days.copy_calibration()
     assert b.cal == a.cal and b.cal is not a.cal
@@ -606,8 +648,8 @@ def test_tutorial(window, qtbot):
 
 
 def test_steps_show_what_is_next(ready, monkeypatch, tmp_path):
-    text = lambda k: ready.steps.buttons[k].text()  # noqa: E731
-    assert "3 of 3" in text("fit") and ready.steps.buttons["report"].font().bold()
+    text = lambda k: ready.steps.buttons[k].toolTip()  # noqa: E731
+    assert "3 of 3" in text("fit") and ready.steps.buttons["report"].property("place") == "next"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "r.pdf"), ""))
     ready.steps.buttons["report"].click()
     assert "written" in text("report")
@@ -630,6 +672,40 @@ def test_sorting_constructs_by_button_and_header(ready):
     assert [f.fit.kd for f in ready.study.constructs] == kds[::-1]
 
 
+def test_only_kd_and_its_range_are_shown(ready):
+    f = ready.study.constructs[0]
+    f.fit.note = "a remark"
+    ready.refresh_all()
+    lo, hi = f.fit.kd_range
+    row = next(g.child(0) for g in ready.tree.groups if g.text(0).startswith("Constructs"))
+    assert row.text(3) == f"{plots.readable(lo)}–{plots.readable(hi)}" and not row.toolTip(3)
+    names = [ready.table.horizontalHeaderItem(c).text() for c in range(ready.table.columnCount())]
+    assert not {"Quality", "Note"} & set(names)
+    assert ready.kd.text().endswith(plots.readable(f.fit.kd)) and "remark" not in ready.note.text()
+    ready.sort_constructs("range")
+    wide = [b / a for a, b in (f.fit.kd_range for f in ready.study.constructs)]
+    assert wide == sorted(wide)
+
+
+def test_look_in_light_and_dark(ready, qapp):
+    from flowfret.gui import theme
+
+    before = qapp.style().name(), qapp.palette(), qapp.styleSheet()
+    try:
+        theme.install(qapp)
+        assert set(theme.LIGHT) == set(theme.DARK)
+        images = re.findall(r'url\("(.+?)"\)', qapp.styleSheet())
+        assert images and all(Path(p).exists() for p in images)
+        for colors in (theme.DARK, theme.LIGHT):
+            qapp.setPalette(theme._palette(colors))
+            assert theme.color("text") == colors["text"] == plots.ink()
+            ready.grab()
+    finally:
+        qapp.setStyle(before[0])
+        qapp.setPalette(before[1])
+        qapp.setStyleSheet(before[2])
+
+
 def test_gallery(ready, qtbot):
     ready.checks["gallery"].click()
     g = ready.gallery
@@ -638,11 +714,51 @@ def test_gallery(ready, qtbot):
     g.list.clearSelection()
     g.list.item(2).setSelected(True)
     assert ready.selected() == [ready.study.constructs[2]]
-    g._filter("unreliable")
-    assert g.list.count() == sum(f.fit.quality == "unreliable" for f in ready.study.constructs)
+    assert g.kinds.isHidden()  # everything is fitted: nothing to filter
+    f = ready.study.constructs[0]
+    f.fit = type(f.fit)()
+    ready.refresh_all()
+    assert not g.kinds.isHidden()
+    g._filter("open")
+    assert g.list.count() == 1
     g._filter("all")
     g.opened.emit(ready.study.constructs[1])
     assert ready.split.isVisible() and ready.selected() == [ready.study.constructs[1]]
+
+
+def test_kd_of_all_constructs(ready, qtbot, monkeypatch, tmp_path):
+    files, w = ready.study.constructs, ready.overview
+    ready.checks["gallery"].click()
+    ready.checks["overview"].click()
+    assert w.isVisible() and not ready.checks["gallery"].isChecked() and not ready.bar.isVisible()
+    assert [r.value for r in w.rows] == [f.fit.kd for f in files]
+    view = lambda: w.plot.plotItem.vb.viewRange()[0]  # noqa: E731
+    assert view()[0] < np.log10(min(f.fit.kd for f in files)) and view()[1] < 7
+    w.shapes["bars"].click()
+    top = max(f.fit.kd_range[1] for f in files)
+    assert view()[0] == pytest.approx(0, abs=1) and view()[1] == pytest.approx(1.06 * top)
+    w.values["ka"].click()
+    assert [r.value for r in w.rows] == [f.fit.ka for f in files]
+    at = w.plot.plotItem.vb.mapViewToDevice(QPointF(0, 2)) or w.plot.plotItem.vb.mapViewToScene(QPointF(0, 2))
+    qtbot.mouseClick(w.plot.viewport(), Qt.MouseButton.LeftButton, pos=at.toPoint())
+    assert ready.selected() == [files[2]] and w.chosen == {files[2].uid}
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "kd.pdf"), ""))
+    w.save.click()
+    assert (tmp_path / "kd.pdf").stat().st_size > 1000
+    w.opened.emit(files[1])
+    assert ready.split.isVisible() and ready.selected() == [files[1]] and ready.bar.isVisible()
+
+
+def test_fit_buttons_of_the_toolbar(ready, monkeypatch):
+    done = []
+    monkeypatch.setattr(ready, "fit_selected", lambda: done.append("one"))
+    monkeypatch.setattr(ready, "fit_all", lambda: done.append("all"))
+    ready.steps.one.click()
+    ready.steps.buttons["fit"].click()
+    assert done == ["one", "all"]
+    assert all(
+        not b.icon().isNull() for b in (ready.steps.all, ready.steps.one, *ready.steps.buttons.values())
+    )
 
 
 def test_trying_other_values_moves_the_cells(ready, qtbot):

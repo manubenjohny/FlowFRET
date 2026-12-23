@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QByteArray, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QTableWidget,
@@ -72,8 +73,7 @@ from ..core.naming import (
 )  # fmt: skip
 from ..core.settings import Settings, cache_dir, config_dir
 from ..core.study import Study
-from . import theme
-from .controls import FlowLayout, PlotBar, StartPage, choice
+from .controls import PlotBar, StartPage, choice, toggle
 from .dialogs import (
     ExportFigureDialog,
     GFDialog,
@@ -87,7 +87,9 @@ from .forms import NumberEdit, SettingsDialog, read_only
 from .gallery import Gallery
 from .gating import GateWindow
 from .guide import FindingsDialog, StepBar, states
+from .icons import WIDTH, icon
 from .jobs import run_job
+from .overview import Overview
 from .planning import CalibrationHistory, PlannerDialog
 from .plots import (
     FIT,
@@ -111,7 +113,7 @@ from .trial import TrialBox
 from .tutorial import Tutorial
 
 AUTOSAVE_MS = 60_000
-LAYOUT = 3  # raise when panels move, so that saved arrangements of older versions are not used
+LAYOUT = 4  # raise when panels move, so that saved arrangements of older versions are not used
 EXPECTED = (
     calibration.CalibrationError, GateError, FitError, project.ProjectError, OSError, ValueError,
 )  # fmt: skip
@@ -136,7 +138,7 @@ CAL_FIELDS = (
 )
 STATUS = {"": "", "done": "done", "stale": "outdated"}
 # Columns of the results that are shown only when they say something
-OPTIONAL = {"Data_set", "Kd_total_lo", "Kd_total_hi", "nD_nA", "Outdated", "Note"}
+OPTIONAL = {"Data_set", "Kd_total_lo", "Kd_total_hi", "nD_nA", "Outdated"}
 
 
 class MainWindow(QMainWindow):
@@ -188,7 +190,7 @@ class MainWindow(QMainWindow):
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         files = QWidget()
         column = QVBoxLayout(files)
-        column.setContentsMargins(6, 0, 0, 6)
+        column.setContentsMargins(8, 8, 4, 4)
         self.filter = QLineEdit(placeholderText="Find a file", clearButtonEnabled=True)
         self.filter.textChanged.connect(self.tree.set_filter)
         self.sort_button = QToolButton(text="Sort")
@@ -208,51 +210,53 @@ class MainWindow(QMainWindow):
 
         center = QWidget()
         lay = QVBoxLayout(center)
-        lay.setContentsMargins(6, 4, 6, 4)
-        lay.setSpacing(4)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setSpacing(6)
         self.steps = StepBar()
         self.steps.chosen.connect(lambda k: {
             "load": self.load_folder, "gate": self.gate, "calibrate": self.calibrate, "fit": self.fit_all,
-            "report": self.export_report}[k]())  # fmt: skip
+            "report": self.export_report, "one": self.fit_selected,
+            "all": lambda: self.full_pipeline(ask=False)}[k]())  # fmt: skip
         self.steps.asked.connect(self.show_findings)
-        lay.addWidget(self.steps)
         self.title = QLabel()
         self.title.setObjectName("heading")
         self.title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.title.setMinimumWidth(50)
-        lay.addWidget(self.title)
-        head = FlowLayout()
+        head = QHBoxLayout()
+        head.addWidget(self.title, 1)
         self.color_label = QWidget()
         colors = QHBoxLayout(self.color_label)
         colors.setContentsMargins(0, 0, 0, 0)
-        colors.addWidget(QLabel("Colour by:"))
+        colors.addWidget(QLabel("Colour by"))
         self.color_by = QComboBox()
         self.color_by.setToolTip("What the colours of several files stand for")
         self.color_by.activated.connect(self._draw)
         colors.addWidget(self.color_by)
         head.addWidget(self.color_label)
         self.checks: dict[str, QAbstractButton] = {}
-        for key, text, on, tip in (
-            ("raw", "Raw plots", True, "Show the three fluorescence plots"),
-            ("subtract", "Subtract background", True, "On the raw plots"),
-            ("all", "Whole category", False, "Plot every file of the category, not only the selected"),
-        ):
-            c = self.checks[key] = choice(text, tip)
-            c.setChecked(on)
-            c.toggled.connect(self._draw)
-            head.addWidget(c)
-        c = self.checks["stacked"] = choice("Stacked", "FRET plots above each other instead of side by side")
-        c.setChecked(self.settings.plot.stacked)
-        c.toggled.connect(self._stack)
-        head.addWidget(c)
-        c = self.checks["gallery"] = choice("Gallery", "A small curve for every construct")
-        c.toggled.connect(self._show_gallery)
-        head.addWidget(c)
-        lay.addLayout(head)
+        for page, (key, text, tip) in enumerate((
+            ("gallery", "Gallery", "A small curve for every construct"),
+            ("overview", "Kd plot", "Kd or Ka of every construct with its range, as dots or bars"),
+        ), 1):  # fmt: skip
+            c = self.checks[key] = toggle(text, tip)
+            c.toggled.connect(lambda on, p=page: self._show_page(p if on else 0))
         self.bar = PlotBar(self.settings.plot)
+        for w in (self.bar.more, *self.checks.values()):
+            head.addWidget(w)
+        lay.addLayout(head)
         self.bar.look_changed.connect(self._look_changed)
         self.bar.content_changed.connect(self._draw)
         lay.addWidget(self.bar)
+        for key, text, on, tip in (
+            ("subtract", "Subtract background", True, "On the raw plots"),
+            ("all", "Whole category", False, "Plot every file of the category, not only the selected"),
+            ("raw", "Raw plots", True, "Show the three fluorescence plots"),
+            ("stacked", "FRET plots above each other", self.settings.plot.stacked, "Instead of side by side"),
+        ):
+            c = self.checks[key] = choice(text, tip)
+            c.setChecked(on)
+            c.toggled.connect(self._stack if key == "stacked" else self._draw)
+            self.bar.more.add(c)
         self.raw = [CloudPlot(a, b) for a, b in (("CFP", "YFP"), ("CFP", "FRET"), ("YFP", "FRET"))]
         self.fret = [CloudPlot("Dfree", "E_A"), CloudPlot("Afree", "E_D")]
         for p in (*self.raw, *self.fret):
@@ -270,8 +274,15 @@ class MainWindow(QMainWindow):
         self.view = QStackedWidget()
         self.view.addWidget(self.split)
         self.view.addWidget(self.gallery)
+        self.overview = Overview()
+        self.overview.picked.connect(self._picked)
+        self.overview.opened.connect(self._open_from_gallery)
+        self.overview.save_asked.connect(self.save_overview)
+        self.view.addWidget(self.overview)
         lay.addWidget(self.view, 1)
-        self.start = StartPage(self.load_folder, self.open_project, self.open_path, self.open_example)
+        self.start = StartPage(
+            self.load_folder, self.full_pipeline, self.open_project, self.open_path, self.open_example
+        )
         self.pages = QStackedWidget()
         self.pages.addWidget(self.start)
         self.pages.addWidget(center)
@@ -280,7 +291,8 @@ class MainWindow(QMainWindow):
 
         panel = QWidget()
         side = QVBoxLayout(panel)
-        side.setSpacing(10)
+        side.setContentsMargins(12, 4, 12, 8)
+        side.setSpacing(8)
         side.addWidget(self._fit_box())
         side.addWidget(self._calibration_box())
         side.addStretch()
@@ -294,8 +306,7 @@ class MainWindow(QMainWindow):
         self.table = QTableWidget()
         self.table.setHorizontalHeader(SymbolHeader(self.table))
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(23)
-        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setDefaultSectionSize(26)
         self.table.setShowGrid(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.horizontalHeader().sectionClicked.connect(self._sort_column)
@@ -320,10 +331,10 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(ms, self._size_docks)
 
     def _size_docks(self) -> None:
-        """About a third of the height goes to the results, unless the person chose otherwise before."""
+        """Nearly a quarter of the height goes to the results, unless the person chose otherwise before."""
         docks = {d.windowTitle(): d for d in self.findChildren(QDockWidget)}
-        self.resizeDocks([docks["Files"], docks["Parameters"]], [370, 320], Qt.Orientation.Horizontal)
-        self.resizeDocks([docks["Results and log"]], [self.height() * 3 // 10], Qt.Orientation.Vertical)
+        self.resizeDocks([docks["Files"], docks["Parameters"]], [420, 320], Qt.Orientation.Horizontal)
+        self.resizeDocks([docks["Results and log"]], [self.height() * 23 // 100], Qt.Orientation.Vertical)
 
     def _arrange(self) -> None:
         """Side by side: raw plots above. Stacked: raw plots in a column on the left."""
@@ -343,6 +354,7 @@ class MainWindow(QMainWindow):
         d = QDockWidget(title, self)
         d.setObjectName(title)
         d.setWidget(widget)
+        d.setTitleBarWidget(QWidget())  # none: the View menu hides and shows the panels
         self.addDockWidget(area, d)
 
     def _calibration_box(self) -> QWidget:
@@ -358,6 +370,7 @@ class MainWindow(QMainWindow):
         self.cal_grid = grid
         grid.setVerticalSpacing(3)
         self.lamps: dict[str, QLabel] = {}
+        self.cal_buttons: dict[str, QPushButton] = {}
         self.cal_edits: dict[str, NumberEdit] = {}
         row = 1
         columns = {"background": CAL_FIELDS[:2], "ra": (CAL_FIELDS[2][:1],),
@@ -367,8 +380,10 @@ class MainWindow(QMainWindow):
             first = grid.count()
             lamp = self.lamps[step] = QLabel()
             lamp.setObjectName("muted")
-            b = QPushButton("Run")
-            b.setAccessibleName(f"Run {label}")
+            b = self.cal_buttons[step] = QPushButton("Recalculate")
+            b.setObjectName("flat")
+            b.setMinimumWidth(b.sizeHint().width())  # the same with the shorter word
+            b.setToolTip(f"Work out {label} from the control files")
             run = {"dimers": self.dimers, "spurious": self.spurious}.get(step)
             b.clicked.connect(run or (lambda _=False, fn=fn: self.step(fn)))
             grid.addWidget(QLabel(pretty(label)), row, 0, 1, 2)
@@ -456,7 +471,7 @@ class MainWindow(QMainWindow):
 
         bar = self.menuBar()
         m = bar.addMenu("&File")
-        folder = act(m, "Load folder…", self.load_folder, "Ctrl+L")
+        act(m, "Load folder…", self.load_folder, "Ctrl+L")
         act(m, "Add files…", self.add_files)
         m.addSeparator()
         opened = act(m, "Open project…", self.open_project, "Ctrl+O")
@@ -478,13 +493,13 @@ class MainWindow(QMainWindow):
         self.undo_action = act(m, "Undo", self.undo, "Ctrl+Z")
         self.redo_action = act(m, "Redo", self.redo, "Ctrl+Y")
         m = bar.addMenu("&Analysis")
-        full = act(m, "Full pipeline…", self.full_pipeline, "F5",
-                   "Load a folder, gate, calibrate and fit in one go")  # fmt: skip
+        act(m, "Full pipeline…", self.full_pipeline, "F5",
+            "Load a folder, gate, calibrate and fit in one go")  # fmt: skip
         m.addSeparator()
         act(m, "Gate cells…", self.gate, "Ctrl+G")
         act(m, "Auto-gate every file", lambda: self.auto_gate_all(self))
         act(m, "Apply gates of this file to its category", self.gate_category)
-        act(m, "Calibrate", self.calibrate, "Ctrl+K", "Runs every step that is not up to date")
+        act(m, "Calibrate", self.calibrate, "Ctrl+K", "Calculates every step that is not up to date")
         act(m, "G and F from the dimers…", self.dimers)
         act(m, "Spurious FRET check", self.show_spurious)
         act(m, "Cell limits…", self.edit_limits)
@@ -494,7 +509,7 @@ class MainWindow(QMainWindow):
         self.split_action = act(m, "Split by red level…", self.split_red,
                                 tip="Compare cells of one file with different amounts of red")  # fmt: skip
         m.addSeparator()
-        one = act(m, "Fit selected…", self.fit_selected, "Ctrl+F")
+        act(m, "Fit selected…", self.fit_selected, "Ctrl+F")
         act(m, "Fit all…", self.fit_all, "Ctrl+Shift+F")
         act(m, "Fit options…", lambda: self.edit_settings("Fit"))
         act(m, "How was this fitted?", self.show_record)
@@ -540,15 +555,30 @@ class MainWindow(QMainWindow):
         tools.setObjectName("toolbar")
         tools.setMovable(False)
         self.addToolBar(tools)
-        tools.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        for group in ((folder, opened, saved), (self.undo_action, self.redo_action),
-                      (full, one), (figs, prefs)):  # fmt: skip
-            for a in group:
-                if not a.shortcut().isEmpty():
-                    a.setToolTip(f"{a.toolTip()} ({a.shortcut().toString()})")
-            for a in group:
-                tools.addAction(a)
-            tools.addSeparator()
+        tools.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        tools.setIconSize(QSize(WIDTH, 16))
+        tools.addWidget(self.steps)
+        space = QWidget()
+        space.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tools.addWidget(space)
+        self.tool_icons = {"open": opened, "save": saved, "undo": self.undo_action, "redo": self.redo_action,
+                           "figure": figs, "settings": prefs}  # fmt: skip
+        for name, a in self.tool_icons.items():
+            if not a.shortcut().isEmpty():
+                a.setToolTip(f"{a.toolTip()} ({a.shortcut().toString()})")
+            if name in ("undo", "figure"):
+                tools.addSeparator()
+            tools.addAction(a)
+            a.setIconVisibleInMenu(False)
+            if name in ("undo", "redo"):  # their arrows say enough
+                tools.widgetForAction(a).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self._icons()
+
+    def _icons(self) -> None:
+        """Icons in the colours of the light or dark look."""
+        for name, a in self.tool_icons.items():
+            a.setIcon(icon(name))
+        self.steps.show_icons()
 
     # --- helpers -------------------------------------------------------------
     def say(self, text: str) -> None:
@@ -668,13 +698,13 @@ class MainWindow(QMainWindow):
         self.steps.show_findings(self.findings if self.study.all_files() else [])
         self.end_trial(draw=False)
         self._fill_colors()
-        if self.checks["gallery"].isChecked():
-            self.gallery.fill(self.study, self.selected())
+        self._fill_page()
         self._fill_calibration()
         self._fill_fit()
         self._fill_table()
         self._draw()
-        name = self.path.name if self.path else "New analysis"
+        folders = ", ".join(e.name for e in self.study.sets if e.name and e.all_files())
+        name = self.path.name if self.path else export.short(folders, 60) or "New analysis"
         self.setWindowTitle(f"{name}{' *' if self.unsaved else ''} – FlowFRET")
 
     def selected(self, category: str | None = None):
@@ -690,9 +720,11 @@ class MainWindow(QMainWindow):
         for name, e in self.cal_edits.items():
             e.show_value(getattr(self.exp.cal, name))
         for step, lamp in self.lamps.items():
-            lamp.setText(STATUS[self.exp.status[step]])
+            state = self.exp.status[step]
+            lamp.setText(STATUS[state])
+            self.cal_buttons[step].setText("Recalculate" if state else "Calculate")
         self.gf_note.setVisible(self.exp.cal.gf_manual)
-        name = f": {export.short(self.exp.name, 26)}" if self.study.many else ""
+        name = f": {export.short(self.exp.name, 26)}" if self.exp.name else ""
         self.cal_box.setTitle(f"Calibration{name}")
         red = self.exp.has_red() or self.exp.cal.red_leaks()
         numbers = self.show_numbers.isChecked()
@@ -704,9 +736,9 @@ class MainWindow(QMainWindow):
         self.fit_box.setEnabled(bool(files))
         r = files[0].fit if files else FitResult()
         if r.undetected:
-            text = f"No binding detected, Kd > {readable(r.ci[0][0])}"
+            text = f"Kd > {readable(r.ci[0][0])}"
         else:
-            text = f"Kd = {readable(r.kd)}{f' ({r.verdict})' if r.quality else ''}" if r.kd else "Not fitted"
+            text = f"Kd = {readable(r.kd)}" if r.kd else "Not fitted"
         self.kd.setText(pretty(text) if files else "No construct selected")
         ka = export.scientific(r.ka) if r.kd else ""
         if ka and np.isfinite(r.ka_ci).all():
@@ -728,8 +760,6 @@ class MainWindow(QMainWindow):
             lines.append(f"{r.mode}, {r.model}, {r.options}; {r.n_cells:,} cells")
         if np.isfinite(r.plateau_effect):
             lines.append(f"With 10% higher plateaus Kd would change by {100 * r.plateau_effect:+.0f}%.")
-        if r.note:
-            lines.insert(0, f"{r.note[0].upper()}{r.note[1:]}.")
         if files and self.study.fit_outdated(files[0]):
             lines.insert(0, "Outdated: gates, limits or calibration changed after this fit.")
         if len(files) > 1:
@@ -747,8 +777,6 @@ class MainWindow(QMainWindow):
                 if header[c] == "Cells" and text:
                     text = f"{int(v):,}"
                 it = read_only(text, not isinstance(v, str))
-                if header[c] == "Quality" and text:
-                    it.setForeground(theme.quality_color(text))
                 self.table.setItem(r, c, it)
         plain = {"nD_nA": 1.0, "Data_set": rows[0][0] if rows and not self.study.many else None}
         for c, name in enumerate(header):
@@ -776,6 +804,8 @@ class MainWindow(QMainWindow):
         self._fill_fit()
         if self.checks["gallery"].isChecked():
             self.gallery.choose(files)
+        elif self.checks["overview"].isChecked():
+            self.overview.choose(files)
         self._draw()
 
     def choose_set(self, exp: Experiment) -> None:
@@ -805,7 +835,7 @@ class MainWindow(QMainWindow):
         many = len(files) > 1 and self.shown == CONSTRUCTS and self.color_by.count() > 1
         for w in (self.color_label, self.color_by):
             w.setVisible(many)
-        if self.checks["gallery"].isChecked():
+        if self.view.currentIndex():
             return
         colors, self._names = self._colors(files, many)
         if self.checks["raw"].isChecked():
@@ -826,7 +856,8 @@ class MainWindow(QMainWindow):
         """A colour and a name in the legend for every file."""
         k = self.color_by.currentText()
         if not by_label or k in ("", "File"):
-            return series(len(files)), [self.study.label(f) for f in files]
+            one = len({id(self.study.owner(f)) for f in files}) < 2
+            return series(len(files)), [f.name if one else self.study.label(f) for f in files]
         values = sorted({f.labels.get(k, "") for f in files}, key=samples.order_key)
         hues = ramp(len(values)) if k == "Time" else series(max(len(values), 2))
         color = dict(zip(values, hues, strict=False))
@@ -925,6 +956,9 @@ class MainWindow(QMainWindow):
                 y = export.fit_curve(trial.now if trial else f.fit, side, grid)
                 if trial:  # the stored fit stays visible for comparison
                     p.add_line(grid, export.fit_curve(f.fit, side, grid), GRAY, 1.5, dash=True)
+                band = export.kd_band(f.fit, side, grid) if plot.kd_band and not trial else None
+                if band is not None:
+                    p.add_band(grid, *band, FIT if len(files) == 1 else color)
                 if y is not None:
                     p.add_line(grid, y, FIT if len(files) == 1 else color, 2.5)
         if plot.medians:
@@ -937,29 +971,49 @@ class MainWindow(QMainWindow):
             ed.add_polygon(files[0].region.ed, GATE)
 
     # --- gallery and trial values ----------------------------------------------
-    def _show_gallery(self, on: bool) -> None:
-        self.view.setCurrentIndex(int(on))
-        self.bar.setVisible(not on)
-        for k in ("raw", "subtract", "all", "stacked"):
-            self.checks[k].setVisible(not on)
+    def _show_page(self, page: int) -> None:
+        """0: the plots of the selected files, 1: the gallery, 2: Kd of all constructs."""
+        for k, key in enumerate(("gallery", "overview"), 1):
+            b = self.checks[key]
+            b.blockSignals(True)
+            b.setChecked(k == page)
+            b.blockSignals(False)
+        self.view.setCurrentIndex(page)
+        for w in (self.bar, self.bar.more):
+            w.setVisible(not page)
         self.end_trial(draw=False)
-        if on:
-            self.gallery.fill(self.study, self.selected())
+        self._fill_page()
         self._draw()
+
+    def _fill_page(self) -> None:
+        if self.view.currentIndex() == 1:
+            self.gallery.fill(self.study, self.selected())
+        elif self.view.currentIndex() == 2:
+            self.overview.chosen = {f.uid for f in self.selected()}
+            self.overview.fill(self.study)
+
+    def save_overview(self) -> None:
+        name, _ = QFileDialog.getSaveFileName(
+            self, "Save figure",
+            str(Path(self._start_folder()) / f"{self.overview.what.capitalize()} plot.pdf"),
+            "PDF (*.pdf);;SVG (*.svg);;PNG (*.png);;TIFF (*.tif)",
+        )  # fmt: skip
+        if name:
+            self._export("Save figure", lambda _p: export.save_figure(self.overview.figure(), name) or [name])
 
     def _picked(self, files) -> None:
         self.tree.fill(self.study, files)
         self.selection_changed()
 
     def _open_from_gallery(self, f) -> None:
-        self.checks["gallery"].setChecked(False)
+        self._show_page(0)
         self._picked([f])
 
     def try_values(self) -> None:
         files = self.selected(CONSTRUCTS)[:1]
         if not files or not files[0].fit.kd:
             return
-        self.checks["gallery"].setChecked(False)
+        self._show_page(0)
         self.checks["all"].setChecked(False)
         if self.selected() != files:
             self._picked(files)
@@ -1072,6 +1126,7 @@ class MainWindow(QMainWindow):
             return new
 
         new = self.run("Load files", work)
+        study.name_sets()
         if not new or new is True:
             return False
         first = next((f for f in new if f.category == CONSTRUCTS), new[0])
@@ -1204,7 +1259,7 @@ class MainWindow(QMainWindow):
 
     def _sort_column(self, column: int) -> None:
         name = self.table.horizontalHeaderItem(column).text()
-        key = {"File": "name", "Cells": "cells", "Quality": "quality"}.get(name, name)
+        key = {"File": "name", "Cells": "cells"}.get(name, name)
         key = "kd" if name.startswith(("Kd", "Ka")) else key
         if key in samples.SORTS or key in samples.fields(self.study.constructs):
             self.sort_constructs(key)
@@ -1228,6 +1283,7 @@ class MainWindow(QMainWindow):
 
     def _use(self, study: Study, path: Path | None) -> None:
         study.settings.plot = self.settings.plot  # how plots look belongs to the person, not the project
+        study.name_sets()
         self.study, self.path, self.unsaved = study, path, False
         self.history = History(study)
         self.recovery.clear()
@@ -1435,7 +1491,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "G and F", str(e))
             return
         if not d.clouds:
-            QMessageBox.warning(self, "G and F", "The dimer files hold no usable cells. Run "
+            QMessageBox.warning(self, "G and F", "The dimer files hold no usable cells. Calculate "
                                 "Background, RA and RD first and check the gates.")  # fmt: skip
         elif d.exec():
             d.apply()
@@ -1447,7 +1503,7 @@ class MainWindow(QMainWindow):
 
     def show_spurious(self) -> None:
         if self.exp.spurious_report is None:
-            self.statusBar().showMessage("Run the Spurious FRET step first.", 6000)
+            self.statusBar().showMessage("Calculate spurious FRET first.", 6000)
         else:
             SpuriousDialog(self.exp.spurious_report, self).exec()
 
@@ -1490,7 +1546,7 @@ class MainWindow(QMainWindow):
         bad = {self.study.set_name(f) for f in files if not self.study.ready(f)}
         files = [f for f in files if self.study.ready(f)]
         if not files:
-            QMessageBox.information(self, "Fit", "Run the calibration first (Ctrl+K).")
+            QMessageBox.information(self, "Fit", "Calibrate first (Ctrl+K).")
             return
         if bad:
             QMessageBox.information(self, "Fit", f"Not calibrated, so not fitted: {', '.join(sorted(bad))}")
@@ -1506,8 +1562,9 @@ class MainWindow(QMainWindow):
         if files := [f for f in self.study.constructs if f.events is not None]:
             self._fit(files)
 
-    def full_pipeline(self) -> None:
-        if self.study.constructs:
+    def full_pipeline(self, ask: bool = True) -> None:
+        """Load, gate, calibrate and fit. ``ask``: whether to use the files that are loaded."""
+        if self.study.constructs and ask:
             b = QMessageBox.StandardButton
             answer = QMessageBox.question(
                 self, "Full pipeline", "Use the files that are already loaded?", b.Yes | b.No | b.Cancel
@@ -1525,20 +1582,20 @@ class MainWindow(QMainWindow):
                 self, "Full pipeline", "No constructs were loaded, so there is nothing to fit."
             )
             return
-        ask = QMessageBox(self)
-        ask.setWindowTitle("Full pipeline")
-        ask.setText("How should the cells be gated?")
-        ask.setInformativeText(
+        box = QMessageBox(self)
+        box.setWindowTitle("Full pipeline")
+        box.setText("How should the cells be gated?")
+        box.setInformativeText(
             "Automatic: one gate is found from all files, and you can check it.\n"
             "By hand: draw the gates on one file; they are used for all files.\n"
             "Keep: use the present gates, or none."
         )
         role = QMessageBox.ButtonRole.AcceptRole
-        auto, hand, keep = (ask.addButton(t, role) for t in ("Automatic", "By hand", "Keep"))
-        ask.addButton(QMessageBox.StandardButton.Cancel)
-        ask.exec()
+        auto, hand, keep = (box.addButton(t, role) for t in ("Automatic", "By hand", "Keep"))
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
         first = self.study.constructs[0]
-        if ask.clickedButton() is auto:
+        if box.clickedButton() is auto:
             if not self.auto_gate_all() or not self._gate_window(
                 first,
                 "One gate was found from all files of each data set. Step through a few files to check it, "
@@ -1546,14 +1603,14 @@ class MainWindow(QMainWindow):
                 "Continue",
             ):
                 return
-        elif ask.clickedButton() is hand:
+        elif box.clickedButton() is hand:
             if not self._gate_window(
                 first,
                 "Draw the gates on this file and press Apply to all files, then continue.",
                 "Continue",
             ):
                 return
-        elif ask.clickedButton() is not keep:
+        elif box.clickedButton() is not keep:
             return
         if not self.calibrate():
             return
@@ -1798,8 +1855,8 @@ class MainWindow(QMainWindow):
         self._tutorial.raise_()
 
     def open_example(self) -> None:
-        """Two simulated days with known answers, to try everything on."""
-        folder = cache_dir() / "example"
+        """Two simulated data sets with known answers, to try everything on."""
+        folder = cache_dir() / "example data"
         try:
             if not folder.exists():
                 run_job(self, "Making the example data", lambda _p: example.tutorial_data(folder))
@@ -1841,6 +1898,8 @@ class MainWindow(QMainWindow):
     def _retheme(self) -> None:
         for p in (*self.raw, *self.fret):
             p.theme()
+        self._icons()
+        self._fill_page()
         self._draw()
 
     def dragEnterEvent(self, ev) -> None:

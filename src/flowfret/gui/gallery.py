@@ -9,7 +9,6 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QButtonGroup,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -20,9 +19,9 @@ from PySide6.QtWidgets import (
 
 from ..core import export, render
 from ..core.settings import PlotSettings
-from . import theme
-from .controls import FlowLayout, choice
-from .plots import FIT, GRAY, ink, readable
+from .controls import FlowLayout, Segment
+from .plots import ACCENT, FIT, GRAY, ink, range_text, readable
+from .theme import color
 
 ROLE = Qt.ItemDataRole.UserRole
 SIZE = QSize(196, 150)
@@ -30,12 +29,11 @@ PLOT = QRectF(8, 38, 180, 104)
 YLIM = (-0.1, 0.8)
 CELLS = 20_000
 BATCH = 8
-FILTERS = (("all", "All"), ("good", "Good"), ("weak", "Weak or none"), ("check", "Check"),
-           ("unreliable", "Unreliable"), ("open", "Not fitted"))  # fmt: skip
+FILTERS = (("all", "All"), ("fitted", "Fitted"), ("open", "Not fitted"))
 
 
 def kind(f) -> str:
-    return f.fit.quality or "open"
+    return "fitted" if f.fit.kd else "open"
 
 
 def thumbnail(study, f, side: str, scale: float) -> tuple[np.ndarray, np.ndarray | None]:
@@ -66,7 +64,7 @@ class _Card(QStyledItemDelegate):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(option.rect).adjusted(5, 5, -5, -5)
         chosen = bool(option.state & option.state.State_Selected)
-        p.setPen(QPen(pal.highlight().color() if chosen else QColor(GRAY), 2 if chosen else 1))
+        p.setPen(QPen(QColor(ACCENT if chosen else color("line")), 2 if chosen else 1))
         p.setBrush(pal.base())
         p.drawRect(r)
         p.translate(r.topLeft())
@@ -81,10 +79,11 @@ class _Card(QStyledItemDelegate):
             text += readable(fit.ci[0][0] if fit.undetected else fit.kd)
         p.setPen(QColor(ink()))
         p.drawText(QPointF(8, 32), text)
-        if fit.quality:
-            p.setPen(theme.quality_color(fit.quality))
-            mark = fit.verdict
+        if mark := range_text(fit):
             p.drawText(QPointF(SIZE.width() - 8 - m.horizontalAdvance(mark), 32), mark)
+        if folder := index.data(ROLE + 4):
+            p.setPen(QColor(color("muted")))
+            p.drawText(QPointF(8, 48), m.elidedText(folder, Qt.TextElideMode.ElideMiddle, SIZE.width() - 16))
         if picture is not None:
             pixels, curve = picture
             p.drawPixmap(PLOT, pixels, QRectF(pixels.rect()))
@@ -114,20 +113,13 @@ class Gallery(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         row = FlowLayout(gap=10)
-        self.filters, group = {}, QButtonGroup(self)
-        for key, text in FILTERS:
-            b = self.filters[key] = choice(text, "", one_of=True)
-            group.addButton(b)
-            b.clicked.connect(lambda _=False, k=key: self._filter(k))
-            row.addWidget(b)
+        kinds = Segment([(k, t, "") for k, t in FILTERS], self._filter)
+        self.kinds, self.filters = kinds, kinds.buttons
         self.filters["all"].setChecked(True)
-        sides = QButtonGroup(self)
-        self.sides = {}
-        for key, text in (("ed", "ED curve"), ("ea", "EA curve")):
-            b = self.sides[key] = choice(text, "", one_of=True)
-            sides.addButton(b)
-            b.clicked.connect(lambda _=False, k=key: self._side(k))
-            row.addWidget(b)
+        sides = Segment((("ed", "ED curve", ""), ("ea", "EA curve", "")), self._side)
+        self.sides = sides.buttons
+        row.addWidget(sides)
+        row.addWidget(kinds)
         self.sides["ed"].setChecked(True)
         lay.addLayout(row)
         self.list = QListWidget()
@@ -176,23 +168,23 @@ class Gallery(QWidget):
         counts = {k: sum(kind(f) == k for f in files) for k, _ in FILTERS} | {"all": len(files)}
         for k, text in FILTERS:
             self.filters[k].setText(f"{text} {counts[k]}")
-            self.filters[k].setVisible(k == "all" or counts[k] > 0 or k == self.show_kind)
+        self.kinds.setVisible(0 < counts["open"] < len(files) or self.show_kind != "all")
         shown = [f for f in files if self.show_kind in ("all", kind(f))]
         chosen = {f.uid for f in selected} or {it.data(ROLE).uid for it in self.list.selectedItems()}
         at = self.list.verticalScrollBar().value()
         self.list.blockSignals(True)
         self.list.clear()
         self._todo = []
-        skip = export.shared_start([study.label(f) for f in shown])
+        skip = export.shared_start([f.name for f in shown])
         for f in shown:
             it = QListWidgetItem(self.list)
             it.setData(ROLE, f)
-            it.setData(ROLE + 2, study.label(f)[skip:])
+            it.setData(ROLE + 2, f.name[skip:])
+            it.setData(ROLE + 4, study.set_name(f) if study.many else "")
             it.setData(ROLE + 3, "Kd")
-            it.setData(
-                Qt.ItemDataRole.AccessibleTextRole, f"{study.label(f)}, {f.fit.verdict or 'not fitted'}"
-            )
-            it.setToolTip(f"{study.label(f)}\n{f.fit.note}".strip())
+            value = f"Kd {readable(f.fit.kd)}" if f.fit.kd else "not fitted"
+            it.setData(Qt.ItemDataRole.AccessibleTextRole, f"{study.label(f)}, {value}")
+            it.setToolTip(study.label(f))
             it.setSelected(f.uid in chosen)
             made = self._made.get(f.uid)
             if made:

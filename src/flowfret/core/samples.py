@@ -75,20 +75,20 @@ def order_key(value: str) -> tuple:
 SORTS = {
     "name": "Name",
     "kd": "Kd",
-    "quality": "Fit quality",
+    "range": "Width of the Kd range",
     "cells": "Number of cells",
 }
 
 
 def sort_files(study, files, by: str, descending: bool = False) -> list:
     """Files ordered by a key of ``SORTS`` or a label. Files without a value come last."""
-    quality = ("good", "weak", "check", "unreliable")
 
     def key(f):
         if by == "kd":
             return f.fit.kd if f.fit.kd > 0 else None
-        if by == "quality":
-            return quality.index(f.fit.quality) if f.fit.quality else None
+        if by == "range":
+            lo, hi = f.fit.kd_range
+            return None if hi != hi else hi / lo if lo > 0 else float("inf")
         if by == "cells":
             return study.n_cells(f) if f.events and study.ready(f) else f.n_gated
         if by == "name":

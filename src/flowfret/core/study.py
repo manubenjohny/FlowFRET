@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from datetime import datetime
+from pathlib import Path
 
 from . import samples
 from .experiment import DataFile, Experiment, no_progress, parallel
@@ -61,6 +62,12 @@ class Study:
         while name in taken:
             name, k = f"{base} ({k})", k + 1
         return name
+
+    def name_sets(self) -> None:
+        """Data sets without a name take that of the folder of their files."""
+        for s in self.sets:
+            if not s.name and s.all_files():
+                s.name = self.unique(Path(s.all_files()[0].path).parent.name, s)
 
     def drop_set(self, exp: Experiment) -> None:
         self.sets.remove(exp)

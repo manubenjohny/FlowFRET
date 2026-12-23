@@ -25,13 +25,15 @@ for every construct. It is a rewrite of a MATLAB program and needs no MATLAB.
   shared by all.
 - **Try other values.** Sliders for Kd and the plateaus. Free donor and acceptor are
   calculated again for every Kd, so the cells move along with the curve.
-- **Quality of every fit** in one word (good, check, unreliable) with the reason. Weak
-  binding and no binding are results of their own, with Ka and a lower limit for Kd.
+- **The 95% range of every Kd** next to its value. Where no binding can be seen, Kd is given as
+  a lower limit, with Ka.
 - **Checks after loading:** missing controls, detectors set differently, saturation, drift,
   few cells, files loaded twice.
-- **Sorting** by name, Kd, quality, number of cells, or by construct, treatment, time and
+- **Sorting** by name, Kd, width of its range, number of cells, or by construct, treatment, time and
   replicate, which are read from the file names and can be edited in a table.
 - **Gallery** of all curves on one page ([picture](docs/images/gallery.png)).
+- **Kd plot:** Kd or Ka of all constructs with their ranges, as dots or bars, in one click
+  ([picture](docs/images/kd_plot.png)).
 - **Calibration error** can be added to the Kd ranges, and the calibration compared between days.
 - **Experiment planner:** how many cells, and how bright, a Kd needs.
 - **Projects** in one HDF5 file that MATLAB, R and Python can open. It can hold the
@@ -73,7 +75,8 @@ flowfret
 data with known answers. With your own files:
 
 1. Press **Full pipeline** and choose the folder with the FCS files. If it has one
-   subfolder per day, each becomes a data set.
+   subfolder per day, each becomes a data set. Files that are already loaded are used
+   as they are.
 2. Check the category of each file. They are recognised by name:
 
    | Category | Sample | Default file name |
@@ -86,10 +89,10 @@ data with known answers. With your own files:
    | Constructs | your samples | everything else |
 
 3. Look at the gates. This is the step most worth checking by eye.
-4. Choose how to fit. The results appear in the table and as curves on the plots. The line
-   of steps above the plots shows what is done and what comes next.
-5. Choose how cells are drawn in the bar above the plots. Limits typed on a plot stay
-   for the files you look at next; **Auto** returns to automatic ones.
+4. Choose how to fit. The results appear in the table and as curves on the plots. The steps
+   beside **Full pipeline** show what comes next, and each can be run on its own.
+5. Choose above the plots how cells are drawn. **Kd range** shades the curves between the ends of the
+   95% range. Limits typed on a plot stay for the files you look at next; **Auto** returns to automatic ones.
 6. Save the project and export figures or tables.
 
 If the channels are not found, open **Settings > Channels** and choose them once.

@@ -7,7 +7,6 @@ from datetime import datetime
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -125,7 +124,7 @@ class CalibrationHistory(QDialog):
             p.addItem(band)
             p.plot(x, v, pen=pg.mkPen(ACCENT, width=2))
             off = np.abs(v / m - 1) > UNUSUAL if m and len(v) > 2 else np.zeros(len(v), bool)
-            for on, symbol, color in ((~off, "o", ACCENT), (off, "t", theme.quality_color("check").name())):
+            for on, symbol, color in ((~off, "o", ACCENT), (off, "t", theme.color("unusual"))):
                 dots = pg.ScatterPlotItem(
                     x[on],
                     v[on],
@@ -231,9 +230,7 @@ class PlannerDialog(QDialog):
                 t.setItem(r, 0, read_only("as now" if b == 1 else f"{b:g} times as bright"))
                 for c in range(len(COUNTS)):
                     v = getattr(self.results[r * len(COUNTS) + c], key)
-                    grade = "good" if v < 1.3 else "check" if v < 2 else "unreliable"
                     it = read_only(f"×{v:.2f}" if v < 10 else "no Kd")
-                    it.setForeground(QColor(theme.quality_color(grade)))
                     it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     t.setItem(r, c + 1, it)
         now = [p for p in self.results if p.brighter == 1]
