@@ -2,7 +2,10 @@ import os
 import sys
 from pathlib import Path
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if os.environ.setdefault("QT_QPA_PLATFORM", "offscreen") == "offscreen":
+    # Without this the screen is 800 x 800, smaller than the window
+    screen = os.path.relpath(Path(__file__).with_name("screen.json")).replace("\\", "/")
+    os.environ["QT_QPA_PLATFORM"] = f"offscreen:configfile={screen}"
 sys.path.insert(0, str(Path(__file__).parent))
 
 import pytest
