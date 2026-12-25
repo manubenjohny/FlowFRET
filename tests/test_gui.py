@@ -19,6 +19,7 @@ from flowfret.core.settings import FigureSettings, Settings
 from flowfret.core.study import Study
 from flowfret.gui import dialogs, figure, fitting, forms, gating, jobs, main, plots, recovery, red
 from flowfret.gui.plots import Cloud, CloudPlot
+from flowfret.gui.tree import ROLE
 
 
 @pytest.fixture
@@ -85,7 +86,7 @@ def test_folder_to_fit(window, data, monkeypatch, tmp_path, qtbot):
 def test_full_pipeline(window, data, monkeypatch):
     accept(monkeypatch, dialogs.LoadDialog)
     accept(monkeypatch, gating.GateWindow)
-    accept(monkeypatch, fitting.FitDialog, lambda d: (d.modes.button(1).click(),
+    accept(monkeypatch, fitting.FitDialog, lambda d: (d.modes.button(2).click(),
                                                       d.held_table.set_every(0.4, 0.4)))  # fmt: skip
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(data))
     monkeypatch.setattr(QMessageBox, "exec", lambda box: 0)
@@ -122,7 +123,7 @@ def test_every_category_can_be_shown(ready, qtbot):
     for cat, files in ready.exp.files.items():
         if not files:
             continue
-        ready.tree.fill(ready.exp, files)
+        ready.tree.fill(ready.study, files)
         ready.selection_changed()
         for key in ("subtract", "all"):
             ready.checks[key].toggle()
@@ -166,7 +167,7 @@ def test_editing_values(ready):
 def test_copy_and_paste_fit_values(ready):
     a, b = ready.exp.constructs[:2]
     ready.copy_fit()
-    ready.tree.fill(ready.exp, [b])
+    ready.tree.fill(ready.study, [b])
     ready.paste_fit()
     assert b.fit.kd == pytest.approx(a.fit.kd, rel=1e-4)
     QApplication.clipboard().setText(
@@ -465,7 +466,7 @@ def test_limits_typed_on_the_plot(ready, qtbot):
     enter(x_to, "50k")
     enter(y_to, "0.5")
     assert p.view()[0] == pytest.approx((0, 50_000)) and p.view()[1] == pytest.approx((-0.1, 0.5))
-    ready.tree.fill(ready.exp, ready.exp.constructs[1:2])
+    ready.tree.fill(ready.study, ready.exp.constructs[1:2])
     ready.selection_changed()  # typed limits stay for the next file
     assert p.view()[0] == pytest.approx((0, 50_000)) and not p.auto_button.isHidden()
     enter(x_from, "60k")  # above the other end
@@ -540,7 +541,11 @@ def test_fit_window(ready, monkeypatch, qtbot):
     d.show()
     assert not d.held_table.isVisible() and d.held() is None
     d.modes.button(1).click()
-    assert d.held_table.isVisible() and d.mode == "Kd Only"
+    assert d.mode == "Shared Plateau" and d.vary.isVisible() and d.held() is None
+    d.vary.setChecked(True)
+    assert d.options().plateaus_vary
+    d.modes.button(2).click()
+    assert d.held_table.isVisible() and d.mode == "Kd Only" and not d.vary.isVisible()
     d.sources.button(2).click()
     d.balanced.setChecked(True)
     assert d.options().kd_from == "both" and d.options().balanced_weights
@@ -570,6 +575,96 @@ def days(window, monkeypatch, tmp_path):
     assert [e.name for e in window.study.sets] == ["20260302_example", "20260309_example"]
     assert window.auto_gate_all() and window.calibrate()
     return window
+
+
+def test_constructs_of_all_data_sets_together(days, monkeypatch, qtbot):
+    tree, study = days.tree, days.study
+    apart = [f.uid for f in study.constructs]
+    days.sort_constructs("name")
+    days.set_together()
+    names = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+    assert names == [f"Ven-{who}+Cer-Partner (4)" for who in ("Weak", "Strong", "Medium")]
+    assert [f.labels["Construct"] for f in study.constructs] == [n[:-4] for n in names for _ in range(4)]
+    tree.itemClicked.emit(tree.topLevelItem(1), 0)
+    picked = days.selected()
+    assert len(picked) == 4 and {study.set_name(f) for f in picked} == {e.name for e in study.sets}
+    assert "20260309_example" in "".join(tree.topLevelItem(1).child(i).text(0) for i in range(4))
+    accept(monkeypatch, fitting.FitDialog, lambda d: d.modes.button(1).click())
+    days.fit_selected()
+    assert all(f.fit.kd == pytest.approx(3000, rel=0.15) for f in picked)
+    assert len({f.fit.ed_max for f in picked}) == 1
+    days.sort_constructs("kd")  # fitted ones first, still by construct
+    assert [f.uid for f in study.constructs[:4]] == [f.uid for f in sorted(picked, key=lambda f: f.fit.kd)]
+    days.filter.setText("weak")
+    assert [tree.topLevelItem(i).isHidden() for i in range(3)].count(False) == 1
+    days.filter.clear()
+    days.set_together()
+    assert sorted(f.uid for f in study.constructs) == sorted(apart) and tree.topLevelItemCount() == 2
+
+
+def test_order_by_hand(days, monkeypatch, qtbot, tmp_path):
+    """Files and whole constructs are dragged in the list of all data sets."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QDragMoveEvent, QDropEvent
+
+    tree, study = days.tree, days.study
+    days.sort_constructs("name")
+    if days.study.by[1]:
+        days.sort_constructs("name")
+    days.set_together()
+    heading = tree.topLevelItem
+    names = lambda: [heading(i).text(0).split("+")[0][4:] for i in range(tree.topLevelItemCount())]  # noqa: E731
+    order = lambda: [f.uid for f in study.constructs]  # noqa: E731
+    assert names() == ["Medium", "Strong", "Weak"]
+    first = order()
+
+    def drop(target, share, mime=None):
+        """``share``: how far down the row the mouse is."""
+        r = tree.visualItemRect(target)
+        at = QPointF(r.center().x(), r.top() + share * r.height())
+        args = Qt.DropAction.MoveAction, mime or tree.mimeData([tree.groups[0].child(0)]), \
+            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier  # fmt: skip
+        move = QDragMoveEvent(at.toPoint(), *args)
+        tree.dragMoveEvent(move)
+        assert move.isAccepted()
+        tree.dropEvent(QDropEvent(at, *args))
+
+    # The heading of the last construct goes to the top
+    monkeypatch.setattr("flowfret.gui.tree.QDrag.exec", lambda d, _a: drop(heading(0), 0.5, d.mimeData()))
+    view, r = tree.viewport(), tree.visualItemRect(heading(2))
+    qtbot.mousePress(view, Qt.MouseButton.LeftButton, pos=r.center())
+    qtbot.mouseMove(view, r.center() + QPoint(0, -40))
+    assert names() == ["Weak", "Medium", "Strong"] and study.by[0] == "hand"
+    assert days.table.item(0, 1).text().startswith("Ven-Weak")
+    # A click still selects the files
+    qtbot.mouseClick(view, Qt.MouseButton.LeftButton, pos=tree.visualItemRect(heading(1)).center())
+    assert [f.labels["Construct"] for f in days.selected()] == ["Ven-Medium+Cer-Partner"] * 4
+
+    # A file within its construct, then into another one
+    f = heading(0).child(3).data(0, ROLE)
+    tree.fill(study, [f])
+    drop(heading(0).child(0), 0.05)
+    assert study.constructs[0] is f and names() == ["Weak", "Medium", "Strong"]
+    drop(heading(2).child(1), 0.95)
+    assert study.constructs[-3] is f and f.labels["Construct"] == "Ven-Strong+Cer-Partner"
+    assert "Undo" in days.statusBar().currentMessage()
+    days.undo()
+    assert study.constructs[0] is f and f.labels["Construct"] == "Ven-Weak+Cer-Partner"
+
+    # The order survives sorting, switching the list and the project file
+    mine = order()
+    days.sort_constructs("name")
+    assert order() == first and names() == ["Medium", "Strong", "Weak"]
+    days.sort_constructs("hand")
+    days.set_together()
+    days.set_together()
+    assert order() == mine
+    study.remove([study.constructs[5]])
+    del mine[5]
+    assert order() == mine
+    again = project.load(project.save(study, tmp_path / "hand"))
+    again.together = True
+    assert [f.uid for f in again.constructs] == mine
 
 
 def test_data_sets_in_the_window(days, monkeypatch, qtbot, tmp_path):
@@ -718,7 +813,7 @@ def test_the_results_table_is_short(ready, tmp_path):
     ready.all_columns.click()
     assert len(shown()) == 4
     t.horizontalHeader().sectionClicked.emit(column["95% range"])
-    assert ready.order[0] == "range"
+    assert ready.study.by[0] == "range"
     ready.copy_table()  # copies and exports hold everything
     header = QApplication.clipboard().text().splitlines()[0].split("\t")
     assert {"Ka", "Kd_lo", "EDmax", "Options"} <= set(header) and "95% range" not in header

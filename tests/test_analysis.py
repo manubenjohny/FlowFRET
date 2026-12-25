@@ -8,9 +8,10 @@ import pytest
 from flowfret.core import calibration, export, gating, overview, pipeline
 from flowfret.core.binding import MODELS
 from flowfret.core.experiment import Cancelled
-from flowfret.core.fitting import EMAX_ONLY, FREE, KD_ONLY, FitError, fit_cells, shared_plateaus
+from flowfret.core.fitting import EMAX_ONLY, FREE, KD_ONLY, TOGETHER, FitError, fit_cells
 from flowfret.core.fret import Cells, free_concentrations
 from flowfret.core.naming import CONSTRUCTS, classify, sort_order
+from flowfret.core.plateaus import shared_plateaus
 from flowfret.core.settings import AutoLoadSettings, FitSettings, Settings
 from flowfret.core.stats import prctile, robust_line, trimmean
 from synth import Truth, experiment
@@ -257,6 +258,36 @@ def test_shared_plateau_shows_the_odd_file():
     assert np.nanargmax(np.abs(s.pull)) == 5 and abs(s.pull[5]) > 0.1
     with pytest.raises(FitError):
         shared_plateaus([(cells(size=3), 1.0)], o)
+
+
+def test_files_may_keep_a_plateau_of_their_own():
+    noisy = lambda kd, i, top: short_range(kd, i, top, 1000)  # noqa: E731
+    files = [(noisy(k, i, 0.4), 1.0) for i, k in enumerate([2e3, 4e3, 8e3, 3e4, 5e4])]
+    files.append((noisy(2e3, 9, 0.2), 1.0))
+    same = shared_plateaus(files, FitSettings(kd_from="both"))
+    assert same.ed_max == pytest.approx(0.4, rel=0.1)
+    assert {p.ed_max for p in same.own} == {same.ed_max}
+    assert [p.differs for p in same.own] == [False] * 5 + [True]
+    free = shared_plateaus(files, FitSettings(kd_from="both"), vary=True)
+    assert free.own[5].ed_max == pytest.approx(0.2, rel=0.2)
+    assert all(p.ed_max == pytest.approx(0.4, rel=0.1) for p in free.own[:5])
+
+
+@pytest.mark.parametrize("vary", [False, True])
+def test_one_plateau_for_all_in_one_step(exp, vary):
+    pipeline.auto_gate_all(exp)
+    pipeline.calibrate(exp)
+    exp.settings.fit.plateaus_vary = vary
+    f = exp.constructs[0]
+    f.fit.ea_max = f.fit.ed_max = 0.9  # an earlier value plays no part
+    assert pipeline.fit_all(exp, TOGETHER) == 3
+    for f, kd in zip(exp.constructs, (8000, 8000, 40000), strict=True):
+        assert f.fit.mode == KD_ONLY and "shared plateau" in f.fit.options
+        assert f.fit.kd == pytest.approx(kd, rel=0.12) and f.fit.ed_max == pytest.approx(0.4, rel=0.06)
+        lo, hi = f.fit.kd_range
+        assert 0.6 * f.fit.kd < lo < f.fit.kd < hi < 1.7 * f.fit.kd
+        assert f.fit.record["shared_plateau"]["files"] == 3
+    assert vary or len({f.fit.ed_max for f in exp.constructs}) == 1
 
 
 def test_files_for_a_shared_plateau_reach_far():

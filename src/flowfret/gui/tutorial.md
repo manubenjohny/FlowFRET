@@ -38,9 +38,11 @@ arrow beside it to see them again.
 Press **Fit all**. **Fit selected** does the same for the constructs selected in the list.
 
 - **Kd and plateaus** fits everything for each file. It needs cells far along the curve.
-- **Kd only** holds the plateaus. Type them into the table, or press **Shared plateau** to
-  estimate one value from files that you tick. This is the better choice when your cells cover
-  only the start of the curve.
+- **One plateau for all** first finds the EAmax and EDmax that suit all these files together, then
+  fits Kd of each with them held. This is the better choice when some files cover only the start of
+  the curve. Select the files that should give the same FRET, then press **Fit selected**.
+- **Kd only** holds plateaus that you type into the table. **Shared plateau** there estimates them
+  from other files, which you tick.
 - **Kd from** chooses the curve that decides: E_D, E_A, or both together.
 
 The example was made with these values. All plateaus are 0.40.
@@ -75,6 +77,14 @@ donor and acceptor are calculated from Kd. The dashed line is the stored fit.
 **Sort** above the file list orders the constructs by name, Kd, width of the Kd range or number of cells.
 Clicking a column title does the same. **Sample table** in that menu holds construct, treatment,
 time and replicate, read from the file names. Correct them there, then sort or colour by them.
+
+**Constructs of all data sets together**, also in that menu, leaves out the controls and puts the same
+construct from different days under one heading. Click a heading to select all its files, for example
+to fit them with one plateau.
+
+You can also arrange this list by hand: drag a heading to move a construct, or drag files. A file
+dropped among those of another construct then belongs to it; the file itself is not changed. **By
+hand** in the **Sort** menu brings your order back after another sorting. It is saved with the project.
 
 **Gallery** shows the curves of all constructs side by side. **Kd plot** shows Kd or Ka of all
 constructs with their ranges, as dots or bars, and saves it as a figure. Double-click a construct

@@ -20,6 +20,7 @@ class Snapshot:
     settings: Settings
     active: object
     sets: list[tuple]
+    order: tuple  # how the constructs of all data sets are sorted, and the order made by hand
     key: str
 
 
@@ -49,8 +50,10 @@ def take(study: Study) -> Snapshot:
              fit.note, poly(fit.ci), poly(fit.kd_total), poly(region.ea), poly(region.ed), signature, labels)
             for c, rows in files.items() for f, gates, fit, region, signature, labels in rows
         ]))  # fmt: skip
+    order = (study.by, list(study.hand))
+    plain.append(order)
     key = hashlib.sha256(pickle.dumps(plain)).hexdigest()
-    return Snapshot(copy.deepcopy(study.settings), study.active, sets, key)
+    return Snapshot(copy.deepcopy(study.settings), study.active, sets, order, key)
 
 
 def put_back(study: Study, snap: Snapshot) -> None:
@@ -60,6 +63,8 @@ def put_back(study: Study, snap: Snapshot) -> None:
     study.sets = [s[0] for s in snap.sets]
     study.settings = settings
     study.active = snap.active
+    (study.by, hand), study._rank = snap.order, {}
+    study.hand = list(hand)
     for e, flags, cal, limits, status, report, files in snap.sets:
         for k, v in flags.items():
             setattr(e, k, list(v) if isinstance(v, list) else v)

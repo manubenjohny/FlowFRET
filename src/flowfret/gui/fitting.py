@@ -26,18 +26,21 @@ from PySide6.QtWidgets import (
 
 from ..core import pipeline
 from ..core.experiment import Cancelled, DataFile, Experiment
-from ..core.fitting import KD_ONLY, MODES, FitError, Plateaus, plateau_range, shared_plateaus
+from ..core.fitting import EMAX_ONLY, FREE, KD_ONLY, TOGETHER, FitError
+from ..core.plateaus import Plateaus, plateau_range, shared_plateaus
 from ..core.study import Study
 from .controls import choice
 from .forms import button_box, read_only
 from .jobs import run_job
 from .plots import SymbolHeader, pretty, readable
 
-MODE_TEXT = (
-    ("Kd and plateaus", "Fit Kd, EAmax and EDmax of every file"),
-    ("Kd only", "Fit Kd; hold EAmax and EDmax at the values in the table"),
-    ("Plateaus only", "Fit EAmax and EDmax; hold Kd"),
-)
+MODES = (
+    (FREE, "Kd and plateaus", "Fit Kd, EAmax and EDmax of every file by itself"),
+    (TOGETHER, "One plateau for all",
+     "Find one EAmax and EDmax from all these files together, then fit Kd of each with it held"),
+    (KD_ONLY, "Kd only", "Fit Kd; hold EAmax and EDmax at the values in the table"),
+    (EMAX_ONLY, "Plateaus only", "Fit EAmax and EDmax; hold Kd"),
+)  # fmt: skip
 SOURCES = (
     ("ed", "ED curve", "Kd from E_D alone; EAmax follows. The rule of the MATLAB program"),
     ("ea", "EA curve", "Kd from E_A alone; EDmax follows"),
@@ -185,7 +188,7 @@ class FitDialog(QDialog):
         self.exp, self.files = exp, files
         lay = QVBoxLayout(self)
         lay.setSpacing(10)
-        self.modes = self._choice(lay, "Fit", [(m, *t) for m, t in zip(MODES, MODE_TEXT, strict=True)], mode)
+        self.modes = self._choice(lay, "Fit", MODES, mode)
         self.sources = self._choice(lay, "Kd from", SOURCES, exp.settings.fit.kd_from)
         self.balanced = QCheckBox("Every concentration counts equally")
         self.balanced.setToolTip(
@@ -194,6 +197,19 @@ class FitDialog(QDialog):
         )
         self.balanced.setChecked(exp.settings.fit.balanced_weights)
         lay.addWidget(self.balanced)
+        self.vary = QCheckBox("Let a file have its own plateau where its cells clearly show one")
+        self.vary.setToolTip(
+            "Off: every file gets the same plateau.\n"
+            "On: files that reach far along the curve may differ from it. The others stay close to it."
+        )
+        self.vary.setChecked(exp.settings.fit.plateaus_vary)
+        lay.addWidget(self.vary)
+        self.together = QLabel(pretty(
+            "All these files decide the plateau; those that reach far along the curve count most.<br>"
+            "Choose files whose complexes should give the same FRET."
+        ))  # fmt: skip
+        self.together.setObjectName("muted")
+        lay.addWidget(self.together)
         self.held_table = HeldTable(files, [exp.label(f) for f in files], self.share)
         lay.addWidget(self.held_table, 1)
         lay.addWidget(button_box(self, "Fit"))
@@ -219,8 +235,10 @@ class FitDialog(QDialog):
     def _show_mode(self, *_) -> None:
         held = self.mode == KD_ONLY
         self.held_table.setVisible(held)
+        self.vary.setVisible(self.mode == TOGETHER)
+        self.together.setVisible(self.mode == TOGETHER)
         for b in self.sources.buttons():
-            b.setEnabled(self.mode != MODES[2])
+            b.setEnabled(self.mode != EMAX_ONLY)
         self.setMinimumSize(560, 460 if held else 0)
         self.resize(640, 600 if held else self.minimumSizeHint().height())
 
@@ -230,8 +248,12 @@ class FitDialog(QDialog):
 
     def options(self):
         """Fit settings with the choices of this window."""
-        return replace(self.exp.settings.fit, kd_from=self.sources.checkedButton().property("key"),
-                       balanced_weights=self.balanced.isChecked())  # fmt: skip
+        return replace(
+            self.exp.settings.fit,
+            kd_from=self.sources.checkedButton().property("key"),
+            balanced_weights=self.balanced.isChecked(),
+            plateaus_vary=self.vary.isChecked(),
+        )
 
     def held(self) -> dict[str, tuple[float, float]] | None:
         return self.held_table.held() if self.mode == KD_ONLY else None
@@ -359,7 +381,7 @@ class SharedPlateauDialog(QDialog):
             lo, hi = spread
             if hi > 1.15 * lo:
                 detail += (
-                    f" Other sensible ways of fitting these files give EDmax from {lo:.2f} to {hi:.2f}, "
+                    f" The ED and EA curves by themselves give EDmax from {lo:.2f} to {hi:.2f}, "
                     "and Kd changes with it. Comparisons between files that share the plateau hold up better "
                     "than the Kd values themselves."
                 )

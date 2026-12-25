@@ -12,10 +12,11 @@ from .. import __version__
 from . import calibration, naming, samples
 from .experiment import STEP_CATEGORY, DataFile, Experiment, Progress, no_progress, parallel
 from .fcs import open_fcs
-from .fitting import FREE, FitError, FitResult, fit_cells
+from .fitting import FREE, KD_ONLY, TOGETHER, FitError, FitResult, fit_cells
 from .fret import RED_FIELDS
 from .gating import GateError, auto_gate, consensus_gates
 from .naming import CONSTRUCTS, RED_ONLY
+from .plateaus import add_error, shared_plateaus
 from .study import Study
 
 
@@ -184,6 +185,38 @@ def fit_file(
     return f.fit
 
 
+def fit_together(study: Study | Experiment, files, progress: Progress = no_progress) -> int:
+    """One EAmax and EDmax from all these files, then Kd of each with that plateau held."""
+    o = study.settings.fit
+    files = [f for f in files if f.events is not None and study.owner(f).cal.ready()]
+    cells, _ = fit_input(study, files, lambda a, t: progress(a / 3, t))
+    progress(1 / 3, "Shared plateau")
+    s = shared_plateaus([(c, f.fit.n) for c, f in zip(cells, files, strict=True)], o, o.plateaus_vary)
+    del cells
+    own = {f.uid: v for f, v in zip(files, s.own, strict=True) if v}
+    held = {f.uid: (own[f.uid].ea_max, own[f.uid].ed_max) if f.uid in own else (s.ea_max, s.ed_max)
+            for f in files}  # fmt: skip
+    many = f"{s.used} file{'s' if s.used != 1 else ''}"
+    study.say(f"Shared plateau from {many}: EAmax = {s.ea_max:.3f} ± {s.error[0]:.2g}, "
+              f"EDmax = {s.ed_max:.3f} ± {s.error[1]:.2g}" + (f"  ({s.note})" if s.note else ""))  # fmt: skip
+    if o.plateaus_vary:
+        study.say(f"Plateaus of single files differ by about {100 * s.spread:.0f}%")
+    elif odd := [f.name for f in files if f.uid in own and own[f.uid].differs]:
+        study.say(f"Warning: the cells of {len(odd)} of these files show another plateau, so their Kd may be "
+                  f"off: {', '.join(odd)}")  # fmt: skip
+    done = fit_all(study, KD_ONLY, files, held, lambda a, t: progress((1 + 2 * a) / 3, t))
+    for f in files:
+        if f.uid in own and f.fit.mode == KD_ONLY and f.fit.record.get("given_EDmax") == held[f.uid][1]:
+            add_error(f.fit, own[f.uid])
+            how = "shared plateau that may differ" if o.plateaus_vary else "shared plateau"
+            f.fit.options += f", {how}, {many}"
+            f.fit.record["shared_plateau"] = {
+                "files": s.used, "EAmax": s.ea_max, "EDmax": s.ed_max, "error": list(s.error),
+                "spread": s.spread, "may_differ": o.plateaus_vary,
+            }  # fmt: skip
+    return done
+
+
 def fit_threads(study: Study | Experiment, files) -> int:
     """Threads that fit these files fastest (measured): one for small files, eight for large."""
     cells = [study.n_cells(f) for f in files]
@@ -198,6 +231,8 @@ def fit_all(
     progress: Progress = no_progress,
 ) -> int:
     """Fit several files at once; returns how many succeeded."""
+    if mode == TOGETHER:
+        return fit_together(exp, exp.constructs if files is None else files, progress)
     files = [f for f in (exp.constructs if files is None else files) if f.events is not None]
     held = held or {}
     done, n = [], fit_threads(exp, files)

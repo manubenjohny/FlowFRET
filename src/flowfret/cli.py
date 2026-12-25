@@ -19,7 +19,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
 def _run(a) -> int:
     from .core import binding, export, pipeline, project
     from .core.experiment import Experiment
-    from .core.fitting import FREE, KD_ONLY
+    from .core.fitting import FREE, KD_ONLY, TOGETHER
     from .core.naming import CONSTRUCTS
     from .core.settings import Settings, config_dir
 
@@ -50,7 +50,7 @@ def _run(a) -> int:
     if not exp.cal.ready():
         print("Calibration is incomplete; nothing was fitted.", file=sys.stderr)
         return 1
-    mode = {"free": FREE, "kd": KD_ONLY}[a.mode]
+    mode = {"free": FREE, "shared": TOGETHER, "kd": KD_ONLY}[a.mode]
     good = pipeline.fit_all(exp, mode)
     out = a.out or a.folder / "flowfret-results"
     out.mkdir(parents=True, exist_ok=True)
@@ -110,8 +110,9 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run", help="analyse a folder without a window")
     r.add_argument("folder", type=Path)
     r.add_argument("--out", type=Path, help="result folder (default: FOLDER/flowfret-results)")
-    r.add_argument("--mode", choices=("free", "kd"), default="free",
-                   help="fit Kd and plateaus, or Kd with data-based plateaus")  # fmt: skip
+    r.add_argument("--mode", choices=("free", "shared", "kd"), default="free",
+                   help="fit Kd and plateaus, one plateau for all files and then Kd, or Kd with "
+                   "data-based plateaus")  # fmt: skip
     r.add_argument("--gates", type=Path, help="gate file to use instead of automatic gates")
     r.add_argument("--no-gates", action="store_true", help="analyse all events")
     r.add_argument("--calibration", type=Path, help="calibration file instead of the controls")

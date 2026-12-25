@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -15,6 +15,7 @@ from .stats import bin_index, count2d, nlinfit, prctile, smooth3
 FREE, KD_ONLY, EMAX_ONLY = "Free Fit", "Kd Only", "Emax Only"
 KD_FROM = {"ed": "Kd from ED", "ea": "Kd from EA", "both": "Kd from EA and ED"}
 MODES = (FREE, KD_ONLY, EMAX_ONLY)
+TOGETHER = "Shared Plateau"  # one plateau for all files, then Kd Only with it
 QUALITY = ("good", "weak", "check", "unreliable")
 WEAK_NOTE, NONE_NOTE = "weak binding", "no binding detected"
 WEAK = 0.25  # occupancy at the highest concentrations below which binding counts as weak
@@ -521,121 +522,3 @@ def _weak(c: Cells, n: float, o: FitSettings, plateaus):
         # Nothing bound at best: a Kd far beyond the limit stands for it
         return max(ka, 1e-3 * abs(ci[1])), ci, quality, notes, effect
     return None
-
-
-@dataclass
-class Plateaus:
-    """EAmax and EDmax shared by several files."""
-
-    ea_max: float
-    ed_max: float
-    used: int  # files with enough cells
-    error: tuple[float, float]  # standard errors, from leaving out one file at a time
-    pull: list[float]  # per file: relative change of the plateau without it; NaN if not used
-    note: str = ""
-
-
-def shared_plateaus(files: list[tuple[Cells, float]], o: FitSettings) -> Plateaus:
-    """One EAmax and one EDmax for several files, each file with its own Kd.
-
-    A file that covers only the start of its curve cannot tell plateau and Kd apart.
-    Files of the same construct share the plateau, so together they can. ``files``
-    holds the cells and nD/nA of each file.
-    """
-    use_d, use_a = o.kd_from != "ea", o.kd_from != "ed"
-    tiny = np.finfo(float).tiny
-    sums = [_curve_sums(c, n, o) for c, n in files]
-    good = [i for i, v in enumerate(sums) if v is not None]
-    if not good:
-        raise FitError("none of these files has enough cells")
-
-    def misfit(i, ed, ea):
-        """Of one file at its best Kd, for plateaus given as arrays."""
-        s, yd, ya, vd, va = sums[i]
-        out = 0.0
-        if use_d:
-            out = out + (yd - 2 * ed[..., None] * s[0] + ed[..., None] ** 2 * s[1]) / vd
-        if use_a:
-            out = out + (ya - 2 * ea[..., None] * s[2] + ea[..., None] ** 2 * s[3]) / va
-        return out.min(axis=-1)
-
-    def other(ed, ea, members):
-        """The plateau of the curve that did not decide, at the Kd values found."""
-        top = bottom = 0.0
-        for i in members:
-            s, _, _, vd, va = sums[i]
-            (y, q, e), (y2, q2, v2) = ((s[0], s[1], ed), (s[2], s[3], va)) if use_d else (
-                (s[2], s[3], ea), (s[0], s[1], vd))  # fmt: skip
-            k = np.argmin(e * e * q - 2 * e * y)
-            top, bottom = top + y2[k] / v2, bottom + q2[k] / v2
-        return float(np.clip(top / max(bottom, tiny), 0.005, 1))
-
-    def complete(ed, ea, members):
-        if use_d and use_a:
-            return ea, ed
-        return (other(ed, ea, members), ed) if use_d else (ea, other(ed, ea, members))
-
-    one = np.zeros(1)
-    d = a = np.linspace(0.01, 1, 45)
-    for _ in range(4):  # finer grids around the best point
-        gd, ga = np.meshgrid(d if use_d else one, a if use_a else one, indexing="ij")
-        at = np.unravel_index(np.argmin(sum(misfit(i, gd, ga) for i in good)), gd.shape)
-        ed, ea = float(gd[at]), float(ga[at])
-        d, a = (np.clip(np.linspace(v - 1.5 * (g[1] - g[0]), v + 1.5 * (g[1] - g[0]), 25), 0.005, 1)
-                for v, g in ((ed, d), (ea, a)))  # fmt: skip
-    ea_max, ed_max = complete(ed, ea, good)
-
-    # Leave out one file at a time, on a grid around the result
-    around = np.linspace(0.5, 1.5, 81)
-    gd, ga = np.meshgrid(np.clip(ed * around, 0, 1) if use_d else one,
-                         np.clip(ea * around, 0, 1) if use_a else one, indexing="ij")  # fmt: skip
-    pull, error = [np.nan] * len(files), (np.nan, np.nan)
-    if len(good) > 1:
-        parts = {i: misfit(i, gd, ga) for i in good}
-        total, rest = sum(parts.values()), []
-        for i in good:
-            at = np.unravel_index(np.argmin(total - parts[i]), gd.shape)
-            rest.append(complete(float(gd[at]), float(ga[at]), [j for j in good if j != i]))
-            now = (ea_max, ed_max)
-            pull[i] = max(((v - w) / w for v, w in zip(rest[-1], now, strict=True)), key=abs)
-        m = len(good)
-        error = tuple(float(v) for v in np.std(rest, axis=0) * np.sqrt(m - 1))
-    notes = []
-    if max(ea_max, ed_max) > 0.97:
-        notes.append("these files do not reach far enough along the curve to show a plateau")
-    if len(good) < 3:
-        notes.append("use three files or more to see how far they agree")
-    return Plateaus(ea_max, ed_max, len(good), error, pull, "; ".join(notes))
-
-
-def plateau_range(files: list[tuple[Cells, float]], o: FitSettings) -> tuple[float, float]:
-    """Lowest and highest EDmax that other, equally sensible ways of fitting give.
-
-    The standard error of one way does not show this, and Kd scales with the plateau.
-    """
-    out = []
-    for kd_from in ("ed", "ea"):
-        for balanced in (False, True):
-            s = shared_plateaus(files, replace(o, kd_from=kd_from, balanced_weights=balanced))
-            out.append(s.ed_max)
-    return min(out), max(out)
-
-
-def _curve_sums(cells: Cells, n: float, o: FitSettings):
-    """Weighted sums of one file over a range of Kd: all that a fit of plateaus needs."""
-    c = cells.take(fit_mask(cells, o))
-    c = c.take((c.nd > 0) & (c.na > 0))
-    if len(c) < 20:
-        return None
-    p, tiny = _Problem(c, n, o), np.finfo(float).tiny
-    lo, hi = np.log10(prctile(np.concatenate([c.nd, c.na]), [1, 99]))
-    rows = []
-    for k in np.logspace(lo - 1.5, hi + 2, 160):
-        fd, fa = p.model.fractions(c.nd, c.na, k, n)
-        rows.append((p.wd @ (fd * c.ed), p.wd @ fd**2, p.wa @ (fa * c.ea), p.wa @ fa**2))
-    s = np.array(rows).T
-    yd, ya = p.wd @ c.ed**2, p.wa @ c.ea**2
-    # Noise of each curve, from the best fit of this file alone
-    vd = max(float((yd - s[0] ** 2 / np.maximum(s[1], tiny)).min()) / len(c), tiny)
-    va = max(float((ya - s[2] ** 2 / np.maximum(s[3], tiny)).min()) / len(c), tiny)
-    return s, yd, ya, vd, va

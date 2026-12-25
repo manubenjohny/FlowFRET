@@ -157,9 +157,9 @@ class MainWindow(QMainWindow):
         self.shown = CONSTRUCTS  # category on the plots
         self.findings: list[checks.Finding] = []
         self.reported = ""  # state of the analysis in the last report
-        self.order = ("name", False)  # last sorting of the constructs, and whether it was reversed
         self.said.connect(self._log)
         self.study = Study(self.settings, self.say)
+        self.study.together = bool(self.state.get("together"))
         self.history = History(self.study)
         self.recovery = Recovery()
         self._stored = ""  # state in the recovery copy
@@ -187,6 +187,7 @@ class MainWindow(QMainWindow):
         self.tree = FileTree()
         self.tree.itemSelectionChanged.connect(self.selection_changed)
         self.tree.moved.connect(self.move_files)
+        self.tree.placed.connect(self.place_files)
         self.tree.set_chosen.connect(self.choose_set)
         self.tree.dropped.connect(self.add_paths)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -200,7 +201,7 @@ class MainWindow(QMainWindow):
         self.sort_button.setToolTip("Order of the constructs. Choosing the same again reverses it; "
                                     "files can also be dragged")  # fmt: skip
         self.sort_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.sort_menu = QMenu(self.sort_button)
+        self.sort_menu = QMenu(self.sort_button, toolTipsVisible=True)
         self.sort_menu.aboutToShow.connect(self._fill_sort_menu)
         self.sort_button.setMenu(self.sort_menu)
         row = QHBoxLayout()
@@ -1083,6 +1084,8 @@ class MainWindow(QMainWindow):
         d = SampleDialog(self.study, self)
         if d.exec():
             d.apply()
+            if self.study.together:  # the names of constructs decide the order
+                self.study.sort(*self.study.by)
             self.table.setProperty("shape", None)
             self.changed("Sample table")
 
@@ -1195,8 +1198,17 @@ class MainWindow(QMainWindow):
                 pos -= 1
             self.study.move(f, exp, category, pos)
         self.shown = category
-        self.order = ("", False)
+        self.study.by = ("", False)
         self.changed("Move files")
+
+    def place_files(self, files, beside, after: bool, join: bool) -> None:
+        """Order the list of all data sets by hand."""
+        before = {f.uid: f.labels.get("Construct") for f in files}
+        self.study.place(files, beside, after, join)
+        self.changed("Move files")
+        if new := [f for f in files if f.labels.get("Construct") != before[f.uid]]:
+            many = f"{len(new)} file{'s now belong' if len(new) > 1 else ' now belongs'}"
+            self.statusBar().showMessage(f"{many} to {new[0].labels['Construct']}. Undo takes it back.", 8000)
 
     def _tree_menu(self, pos) -> None:
         it = self.tree.itemAt(pos)
@@ -1205,6 +1217,9 @@ class MainWindow(QMainWindow):
         files = self.selected()
         exp = it.data(0, SET)
         on_file = exp is None
+        if self.tree.is_construct(it):
+            self.tree.pick(it)
+            it, files = it.child(0), self.selected()
         exp = exp or self.study.owner(it.data(0, ROLE))
         category = files[0].category if files and on_file else it.data(0, ROLE)
         m = QMenu(self)
@@ -1240,6 +1255,9 @@ class MainWindow(QMainWindow):
                 m.addAction("Remove data set", lambda: self.remove_set(exp))
             m.addSeparator()
         category = category if category in CATEGORIES else CONSTRUCTS
+        if self.study.together:
+            m.exec(self.tree.viewport().mapToGlobal(pos))
+            return
         order = m.addMenu(f"Sort {category.replace('_', ' ')}")
         for mode, text in SORT_MODES.items():
             if mode != "none":
@@ -1266,20 +1284,37 @@ class MainWindow(QMainWindow):
 
     def _fill_sort_menu(self) -> None:
         self.sort_menu.clear()
-        by, down = self.order
+        a = self.sort_menu.addAction("Constructs of all data sets together", self.set_together)
+        a.setToolTip("The same construct from different days under one heading, without the controls")
+        a.setCheckable(True)
+        a.setChecked(self.study.together)
+        self.sort_menu.addSeparator()
+        by, down = self.study.by
         fields = samples.fields(self.study.constructs)
         for key, text in {**samples.SORTS, **{k: k for k in fields}}.items():
             direction = (" (descending)" if down else " (ascending)") if key == by else ""
             a = self.sort_menu.addAction(text + direction, lambda k=key: self.sort_constructs(k))
             a.setCheckable(True)
             a.setChecked(key == by)
+        if self.study.together:
+            a = self.sort_menu.addAction("By hand", lambda: self.sort_constructs(samples.HAND))
+            a.setToolTip("Drag files, or the heading of a construct, to where you want them")
+            a.setCheckable(True)
+            a.setChecked(by == samples.HAND)
+            a.setEnabled(bool(self.study.hand))
         self.sort_menu.addSeparator()
         self.sort_menu.addAction("Sample table…", self.edit_samples)
 
+    def set_together(self) -> None:
+        """Switch between a list by data set and one by construct."""
+        self.state["together"] = self.study.together = not self.study.together
+        self.study.sort(*self.study.by)
+        self.refresh_all()
+
     def sort_constructs(self, by: str) -> None:
         """Order every data set. The same again reverses it; equal files keep their order."""
-        self.order = (by, not self.order[1] if self.order[0] == by else False)
-        self.study.sort(*self.order)
+        now, down = self.study.by
+        self.study.sort(by, not down if now == by and by != samples.HAND else False)
         self.changed("Sort")
 
     def _sort_column(self, column: int) -> None:
@@ -1310,6 +1345,7 @@ class MainWindow(QMainWindow):
         # How plots and figures look belongs to the person, not the project
         study.settings.plot, study.settings.figure = self.settings.plot, self.settings.figure
         study.name_sets()
+        study.together = bool(self.state.get("together"))
         self.study, self.path, self.unsaved = study, path, False
         self.history = History(study)
         self.recovery.clear()

@@ -29,6 +29,10 @@ class Study:
         self.log: list[str] = []  # kept with the project
         self.sets: list[Experiment] = []
         self.active = self.new_set()
+        self.together = False  # constructs of all data sets in one order, instead of set by set
+        self.by = ("name", False)  # key of the order, and whether it is reversed
+        self.hand: list[str] = []  # uids in the order made by dragging
+        self._rank: dict[str, int] = {}
 
     @classmethod
     def of(cls, *sets: Experiment, say: Callable[[str], None] | None = None) -> Study:
@@ -106,7 +110,34 @@ class Study:
 
     @property
     def constructs(self) -> list[DataFile]:
-        return [f for s in self.sets for f in s.constructs]
+        files = [f for s in self.sets for f in s.constructs]
+        if self.together:
+            if any(f.uid not in self._rank for f in files):
+                self._arrange(files)
+            files.sort(key=lambda f: self._rank[f.uid])
+        return files
+
+    def _arrange(self, files) -> None:
+        if self.by[0] == samples.HAND:  # files added since then come last in their construct
+            place = {uid: i for i, uid in enumerate(self.hand)}
+            files = samples.by_construct(sorted(files, key=lambda f: place.get(f.uid, len(place))))
+        else:
+            files = samples.together(self, files, *self.by)
+        self._rank = {f.uid: i for i, f in enumerate(files)}
+
+    def place(self, files, beside: DataFile, after: bool = False, join: bool = True) -> None:
+        """Move files next to another one in the list of all data sets. With ``join`` they
+        become files of its construct; without it whole constructs move."""
+        now = self.constructs
+        moving = {f.uid for f in files}
+        at = now.index(beside) + after
+        head = [f for f in now[:at] if f.uid not in moving]
+        tail = [f for f in now[at:] if f.uid not in moving]
+        for f in files if join else ():
+            if samples.construct_key(f) != samples.construct_key(beside):
+                f.labels = {**f.labels, "Construct": beside.labels.get("Construct") or beside.name}
+        new = samples.by_construct([*head, *(f for f in now if f.uid in moving), *tail])
+        self.hand, self.by, self._rank = [f.uid for f in new], (samples.HAND, False), {}
 
     def remove(self, files: Iterable[DataFile]) -> None:
         for f in list(files):
@@ -146,8 +177,9 @@ class Study:
 
     def sort(self, by: str, descending: bool = False) -> None:
         """Order the constructs of every data set by a value or a label."""
-        for s in self.sets:
+        for s in self.sets if by not in ("", samples.HAND) else ():
             s.files[CONSTRUCTS][:] = samples.sort_files(s, s.constructs, by, descending)
+        self.by, self._rank = (by, descending), {}
 
     def count_all(self) -> None:
         for _ in parallel(self.n_cells, self.constructs, no_progress, "Counting"):

@@ -87,28 +87,43 @@ they are usually far too narrow to compare constructs. Use replicate samples for
 If the cells cover only the start of the curve, Kd and plateau cannot be told apart, and
 only their ratio is well determined. Hold the plateaus (*Kd Only*) in that case.
 
-### Shared plateau
+### One plateau for all files
 
-*Shared plateau* estimates one EAmax and one EDmax from files you tick, while each of these
-files keeps its own Kd. The values are then held for all selected constructs. Tick files of
-constructs that should have the same FRET efficiency when bound and that reach far along the
-curve. *Pull* is the change of the plateau when that file joins the others; one large value
-means the result rests on that file.
+A file that covers only the start of its curve cannot show its plateau. *One plateau for all* finds
+one EAmax and one EDmax from all selected files, while each file keeps its own Kd. It then fits Kd
+of each file with these values held, as *Kd Only* does. Select files whose complexes should have the
+same FRET efficiency.
 
-The ± is the agreement between files. It does not cover the choice of curve and weights. The
-window therefore repeats the estimate in the other ways and warns if the results differ by more
-than 15%. Kd moves with a held plateau; the line below a Kd says by how much. Ratios between
-constructs that share the plateau are less affected than the Kd values.
+- For each file the misfit is calculated for a whole range of Kd and plateau heights, and the files
+  are added up. A file therefore counts as much as its cells say about the plateau: one that reaches
+  far along the curve decides, one that covers only the start hardly does.
+- Cells are weighted by the scatter of E at their brightness, and outliers are left out step by step.
+  Every cell with positive N_D and N_A is used, up to 3,000 per file. Plateaus above 1 are excluded.
+- The range of Kd includes the error of the plateau.
+- The log gives the plateau with its error, from leaving out one file at a time. It names files whose own cells
+  clearly show another plateau.
 
-Typical error of Kd in simulated files of 250 cells that cover only the start of the curve
-(two thirds of the files are closer than this):
+*Let a file have its own plateau where its cells clearly show one* treats the plateaus as similar
+instead of equal. How much they differ is estimated from the files. A file that says little about its
+plateau stays near the shared one, and one that shows it clearly keeps its own.
 
-| | Kd from E_D |
-|---|---|
-| Free plateaus | 1.4 to 1.5-fold |
-| Free plateaus, every concentration counts equally | 1.3-fold |
-| Shared plateau from the files that reach furthest | 1.07 to 1.2-fold |
-| Correct plateaus held | 1.05 to 1.1-fold |
+*Shared plateau* in the table of *Kd Only* makes the same estimate from files you tick, for use with
+other files. *Pull* is the change of the plateau without that file; one large value means the result
+rests on that file. The window warns if the E_D and the E_A curves by themselves give plateaus more
+than 15% apart.
+
+Simulated sets of 12 files with Kd from 2,000 to 100,000 and 1,000 cells each, 36 files for each
+case. Two thirds of the files are closer to the true Kd than the factor given:
+
+| True plateaus | Free plateaus | One plateau for all | Files may differ | Right plateaus held |
+|---|---|---|---|---|
+| all equal | 5.1 | 1.05 | 1.07 | 1.04 |
+| differ by 10% | 5.0 | 1.26 | 1.09 | 1.04 |
+| 3 of 12 files at about half: the other 9 | 7.6 | 1.11 | 1.07 | 1.04 |
+| 3 of 12 files at about half: these 3 | 3.8 | 2.8 | 1.5 | 1.08 |
+
+With equal plateaus the 95% range held the true Kd in 92% of the files. With one plateau for files
+whose plateaus differ it did so in only half of them.
 
 ### Weak binding and Ka
 

@@ -108,6 +108,7 @@ def save(
         "log": getattr(exp, "log", []),
         "recovery_of": str(recovery_of or ""),
         "sets": [_set_state(e, path.parent) for e in exp.sets],
+        "order": {"by": list(getattr(exp, "by", ())), "hand": getattr(exp, "hand", [])},
     }
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     whole = {id(f.events) for f in exp.all_files() if not f.red_range}  # red levels share the events
@@ -348,6 +349,8 @@ def load(path: str | Path, user: Settings | None = None, say=None, progress: Pro
         if red := d.get("red"):
             exp.red_keep, exp.red_cut, exp.red_on = red["keep"], red["cut"], red["on"]
         samples.fill_in(exp.constructs)  # projects of earlier versions have no labels
+    order = state.get("order") or {}
+    study.by, study.hand = tuple(order.get("by") or study.by), list(order.get("hand", []))
     progress(1.0, "Opened")
     return study
 

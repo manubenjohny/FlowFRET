@@ -21,8 +21,9 @@ for every construct. It is a rewrite of a MATLAB program and needs no MATLAB.
 - **Calibration** with background, RA1, RD1, RD2, G, F and spurious-FRET correction.
   Results that no longer match the current gates or calibration are marked.
 - **Fits** with free plateaus, held plateaus or held Kd. Kd comes from the E_D curve,
-  the E_A curve or both. One plateau can be estimated from the files you choose and
-  shared by all.
+  the E_A curve or both.
+- **One plateau for all:** EAmax and EDmax from all selected files together, then Kd of each
+  file. For files that do not reach the plateau themselves.
 - **Try other values.** Sliders for Kd and the plateaus. Free donor and acceptor are
   calculated again for every Kd, so the cells move along with the curve.
 - **The 95% range of every Kd** next to its value. Where no binding can be seen, Kd is given as
@@ -30,7 +31,8 @@ for every construct. It is a rewrite of a MATLAB program and needs no MATLAB.
 - **Checks after loading:** missing controls, detectors set differently, saturation, drift,
   few cells, files loaded twice.
 - **Sorting** by name, Kd, width of its range, number of cells, or by construct, treatment, time and
-  replicate, which are read from the file names and can be edited in a table.
+  replicate, which are read from the file names and can be edited in a table. The same construct
+  from different days can be listed under one heading, and arranged by dragging.
 - **Gallery** of all curves on one page ([picture](docs/images/gallery.png)).
 - **Kd plot:** Kd or Ka of all constructs with their ranges, as dots or bars, in one click
   ([picture](docs/images/kd_plot.png)).

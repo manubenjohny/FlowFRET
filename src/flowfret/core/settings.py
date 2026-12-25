@@ -54,6 +54,7 @@ class FitSettings:
     emax_percentile: float = 90.0
     density_bins: int = 25
     kd_from: str = "ed"  # curve that decides Kd: ed, ea or both
+    plateaus_vary: bool = False  # shared plateau: a file may differ where its cells show it
     log_kd: bool = False
     balanced_weights: bool = False
     clean_cells: bool = False

@@ -5,11 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, Qt, Signal
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTreeWidget, QTreeWidgetItem
+from PySide6.QtGui import QDrag
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QTreeWidget, QTreeWidgetItem
 
 from ..core.experiment import DataFile, Experiment
 from ..core.export import shared_start
 from ..core.naming import CATEGORIES, CONSTRUCTS, RED_ONLY
+from ..core.samples import construct_key, fields
 from ..core.study import Study
 from .plots import SymbolHeader, range_text, readable
 
@@ -22,6 +24,7 @@ class FileTree(QTreeWidget):
     moved = Signal(list, str, int, object)  # files, category, position (-1 = end), data set
     set_chosen = Signal(object)  # a click on the row of a data set or one of its groups
     dropped = Signal(list)  # paths from outside
+    placed = Signal(list, object, bool, bool)  # files, the file to put them beside, after it, join it
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -43,6 +46,9 @@ class FileTree(QTreeWidget):
         self._controls: list[QTreeWidgetItem] = []
         self._open: dict[tuple, bool] = {}  # opened or folded by hand
         self._filter = ""
+        self.together = False  # constructs of all data sets, one heading per construct
+        self._pressed = None  # heading of a construct under the mouse button, and where
+        self._heading_dragged = None
         self.itemClicked.connect(self._clicked)
         self.itemCollapsed.connect(lambda it: self._open.update({self._key(it): False}))
         self.itemExpanded.connect(lambda it: self._open.update({self._key(it): True}))
@@ -54,8 +60,57 @@ class FileTree(QTreeWidget):
     def _clicked(self, it, _column) -> None:
         if it.data(0, SET) is not None:
             self.set_chosen.emit(it.data(0, SET))
+        elif self.is_construct(it):
+            add = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
+            self.pick(it, add)
 
-    def _heading(self, parent, text: str, exp: Experiment, category: str | None) -> QTreeWidgetItem:
+    def is_construct(self, it) -> bool:
+        """Whether a row is the heading of a construct in the list of all data sets."""
+        return self.together and any(it is g for g in self.groups)
+
+    def pick(self, heading, add: bool = False) -> None:
+        """Select the files below the heading of a construct."""
+        self.blockSignals(True)
+        if not add:
+            self.clearSelection()
+        for i in range(heading.childCount()):
+            heading.child(i).setSelected(not heading.child(i).isHidden())
+        self.blockSignals(False)
+        self.itemSelectionChanged.emit()
+
+    def mousePressEvent(self, ev) -> None:
+        it = self.itemAt(ev.position().toPoint())
+        on_text = it is not None and self.visualItemRect(it).contains(ev.position().toPoint())
+        if ev.button() == Qt.MouseButton.LeftButton and on_text and self.is_construct(it):
+            self._pressed = it, ev.position().toPoint()  # a click selects its files, a drag moves it
+            return
+        self._pressed = None
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:
+        if self._pressed is None:
+            super().mouseMoveEvent(ev)
+            return
+        it, start = self._pressed
+        if (ev.position().toPoint() - start).manhattanLength() >= QApplication.startDragDistance():
+            self._pressed, self._heading_dragged = None, it
+            drag = QDrag(self)
+            drag.setMimeData(self.model().mimeData([self.indexFromItem(it)]))
+            drag.exec(Qt.DropAction.MoveAction)
+            self._heading_dragged = None
+
+    def mouseReleaseEvent(self, ev) -> None:
+        pressed, self._pressed = self._pressed, None
+        if pressed is None:
+            super().mouseReleaseEvent(ev)
+        else:
+            self.itemClicked.emit(pressed[0], 0)
+
+    def mouseDoubleClickEvent(self, ev) -> None:
+        if not self.is_construct(self.itemAt(ev.position().toPoint())):
+            super().mouseDoubleClickEvent(ev)
+
+    def _heading(self, parent, text: str, exp: Experiment | None, category: str | None) -> QTreeWidgetItem:
         g = QTreeWidgetItem(parent, [text])
         g.setData(0, ROLE, category)
         g.setFirstColumnSpanned(True)
@@ -78,8 +133,9 @@ class FileTree(QTreeWidget):
         self.blockSignals(True)
         self.clear()
         self.groups, self._controls = [], []
-        first = None
-        for exp in study.sets:
+        self.together = study.together
+        first = self._fill_together(study, keep) if self.together else None
+        for exp in () if self.together else study.sets:
             parent, box = self, None
             if len(study.sets) > 1 or (exp.name and exp.all_files()):
                 parent = self._heading(self, exp.name, exp, None)
@@ -95,25 +151,46 @@ class FileTree(QTreeWidget):
                 self.groups.append(g)
                 skip = shared_start([f.name for f in files])
                 for f in files:
-                    it = QTreeWidgetItem(g, [f"…{f.name[skip:]}" if skip else f.name])
-                    it.setData(0, ROLE, f)
-                    it.setToolTip(0, f"{f.name}\n{f.path}")
-                    it.setFlags(
-                        Qt.ItemFlag.ItemIsEnabled
-                        | Qt.ItemFlag.ItemIsSelectable
-                        | Qt.ItemFlag.ItemIsDragEnabled
-                    )
-                    for col in (1, 2, 3):
-                        it.setTextAlignment(col, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                    if f.uid in keep:
-                        it.setSelected(True)
-                        first = first or it
+                    it = self._row(g, f, f"…{f.name[skip:]}" if skip else f.name, keep)
+                    it.setFlags(it.flags() | Qt.ItemFlag.ItemIsDragEnabled)
+                    first = first or (it if it.isSelected() else None)
         if first:
             self.setCurrentItem(first, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
         self.blockSignals(False)
         self.set_filter(self._filter)
         self.show_values(study)
         self.verticalScrollBar().setValue(top)
+
+    def _row(self, parent, f: DataFile, text: str, keep: set) -> QTreeWidgetItem:
+        it = QTreeWidgetItem(parent, [text])
+        it.setData(0, ROLE, f)
+        it.setToolTip(0, f"{f.name}\n{f.path}")
+        it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        for col in (1, 2, 3):
+            it.setTextAlignment(col, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        it.setSelected(f.uid in keep)
+        return it
+
+    def _fill_together(self, study: Study, keep: set) -> QTreeWidgetItem | None:
+        """One heading per construct; below it the files of every data set. No controls."""
+        files, first = study.constructs, None
+        groups: dict[str, list[DataFile]] = {}
+        for f in files:
+            groups.setdefault(construct_key(f), []).append(f)
+        rest = [k for k in fields(files) if k != "Construct"]
+        for key, members in groups.items():
+            name = members[0].labels.get("Construct") or members[0].name
+            g = self._heading(self, f"{name} ({len(members)})", None, key)
+            g.setToolTip(0, f"{name}\nClick to select its files, Ctrl+click to add them to the selection.\n"
+                            "Drag to move the construct")  # fmt: skip
+            self.groups.append(g)
+            for f in members:
+                parts = [f.labels[k] for k in rest if f.labels.get(k)] + [f.tag] * bool(f.tag)
+                parts += [study.set_name(f)] * study.many
+                it = self._row(g, f, " · ".join(parts) if len(parts) > 1 else f.name, keep)
+                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsDragEnabled)
+                first = first or (it if it.isSelected() else None)
+        return first
 
     def set_filter(self, text: str) -> None:
         """Show only files whose name contains every word."""
@@ -123,6 +200,8 @@ class FileTree(QTreeWidget):
             for i in range(g.childCount()):
                 name = g.child(i).data(0, ROLE).name.lower()
                 g.child(i).setHidden(not all(w in name for w in words))
+            if self.together:
+                g.setHidden(all(g.child(i).isHidden() for i in range(g.childCount())))
         self._fold()
 
     def _fold(self) -> None:
@@ -140,10 +219,11 @@ class FileTree(QTreeWidget):
     def show_values(self, study: Study) -> None:
         self._fold()
         for g in self.groups:
-            exp, c = g.data(0, SET), g.data(0, ROLE)
+            exp, c = g.data(0, SET), CONSTRUCTS if self.together else g.data(0, ROLE)
             for i in range(g.childCount()):
                 it = g.child(i)
                 f = it.data(0, ROLE)
+                exp = study.owner(f) if self.together else exp
                 if f.events is None:
                     it.setText(1, "missing")
                     it.setToolTip(1, "The source file was not found")
@@ -195,6 +275,9 @@ class FileTree(QTreeWidget):
         target = self.itemAt(ev.position().toPoint())
         ev.setDropAction(Qt.DropAction.IgnoreAction)  # rows are rebuilt from the data
         ev.accept()
+        if self.together:
+            self._drop_together(target)
+            return
         if target is None:
             return
         if target.data(0, SET) is not None and target.data(0, ROLE) in (None, CONTROLS):
@@ -206,3 +289,20 @@ class FileTree(QTreeWidget):
             below = self.dropIndicatorPosition() == QAbstractItemView.DropIndicatorPosition.BelowItem
             self.moved.emit(self.files(), group.data(0, ROLE), group.indexOfChild(target) + int(below),
                             group.data(0, SET))  # fmt: skip
+
+    def _drop_together(self, target) -> None:
+        """Order by hand: a heading moves with its files, files also into another construct."""
+        rows = lambda g: [g.child(i).data(0, ROLE) for i in range(g.childCount())]  # noqa: E731
+        moving, on_heading = self._heading_dragged, self.is_construct(target)
+        if moving is not None:
+            group = target if on_heading or target is None else target.parent()
+            group = group or self.groups[-1]  # below the list
+            if group is not moving:
+                # On a heading: before that construct. On its files: after it
+                self.placed.emit(rows(moving), rows(group)[0 if on_heading else -1], not on_heading, False)
+        elif target is not None and (files := self.files()):
+            if on_heading:
+                self.placed.emit(files, rows(target)[0], False, True)
+            else:
+                below = self.dropIndicatorPosition() == QAbstractItemView.DropIndicatorPosition.BelowItem
+                self.placed.emit(files, target.data(0, ROLE), below, True)

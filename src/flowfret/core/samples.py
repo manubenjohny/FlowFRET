@@ -72,6 +72,35 @@ def order_key(value: str) -> tuple:
     return 0, natural_key(value)
 
 
+def construct_key(f) -> str:
+    """The same for constructs whose names differ only in case, spaces or dashes."""
+    name = f.labels.get("Construct") or f.name
+    return re.sub(r"[^\w+]|_", "", name.lower()) or name
+
+
+def together(study, files, by: str, descending: bool = False) -> list:
+    """Files of all data sets, those of the same construct next to each other.
+
+    The first file of each construct decides the place of the construct.
+    """
+    rest = [k for k in fields(files) if k not in ("Construct", "Replicate")] + ["Replicate"]
+    files = sorted(files, key=lambda f: [order_key(f.labels.get(k, "")) for k in rest])
+    if by == "name" or not by:
+        files.sort(key=lambda f: natural_key(f.labels.get("Construct") or f.name), reverse=descending)
+    else:
+        files = sort_files(study, files, by, descending)
+    return by_construct(files)
+
+
+def by_construct(files) -> list:
+    """Files of the same construct next to each other, where its first file is."""
+    groups: dict[str, list] = {}
+    for f in files:
+        groups.setdefault(construct_key(f), []).append(f)
+    return [f for g in groups.values() for f in g]
+
+
+HAND = "hand"  # the order made by dragging
 SORTS = {
     "name": "Name",
     "kd": "Kd",
