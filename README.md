@@ -31,10 +31,12 @@ for every construct. It is a rewrite of a MATLAB program and needs no MATLAB.
 - **Checks after loading:** missing controls, detectors set differently, saturation, drift,
   few cells, files loaded twice.
 - **Sorting** by name, Kd, width of its range, number of cells, or by construct, treatment, time and
-  replicate, which are read from the file names and can be edited in a table. The same construct
-  from different days can be listed under one heading, and arranged by dragging.
+  replicate, which are read from the file names and can be edited in a table. Files
+  of different days that belong together can stand under one heading, by construct, treatment or any
+  other label. Drag files and groups into your own order, in the list, the gallery or the Kd plot.
 - **Gallery** of all curves on one page ([picture](docs/images/gallery.png)).
-- **Kd plot:** Kd or Ka of all constructs with their ranges, as dots or bars, in one click
+- **Kd plot:** Kd or Ka of all constructs with their ranges, as dots or bars, in one click.
+  All files of a construct or treatment can share a line
   ([picture](docs/images/kd_plot.png)).
 - **Calibration error** can be added to the Kd ranges, and the calibration compared between days.
 - **Experiment planner:** how many cells, and how bright, a Kd needs.

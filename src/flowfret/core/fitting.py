@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -18,6 +19,7 @@ MODES = (FREE, KD_ONLY, EMAX_ONLY)
 TOGETHER = "Shared Plateau"  # one plateau for all files, then Kd Only with it
 QUALITY = ("good", "weak", "check", "unreliable")
 WEAK_NOTE, NONE_NOTE = "weak binding", "no binding detected"
+NO_KD = "no Kd"  # shown for a fit that gives neither a value nor a limit
 WEAK = 0.25  # occupancy at the highest concentrations below which binding counts as weak
 
 
@@ -56,6 +58,21 @@ class FitResult:
     def undetected(self) -> bool:
         """Binding cannot be told from none: Ka has an upper limit and Kd a lower one."""
         return self.weak and not self.ka_ci[0] > 0
+
+    @property
+    def kd_above(self) -> float:
+        """What Kd must exceed without detectable binding. NaN if the FRET lies below zero:
+        then not even a limit is known."""
+        end = float(self.ci[0][0]) if self.undetected and self.kd else np.nan
+        return end if np.isfinite(end) and end > 0 else np.nan
+
+    def kd_text(self, number: Callable[[float], str]) -> str:
+        """Kd as lists show it: 7,997 or > 150,000 or no Kd; empty before the fit."""
+        if not self.kd:
+            return ""
+        if not self.undetected:
+            return number(self.kd) if np.isfinite(self.kd) else NO_KD
+        return f"> {number(self.kd_above)}" if np.isfinite(self.kd_above) else NO_KD
 
     @property
     def weak(self) -> bool:

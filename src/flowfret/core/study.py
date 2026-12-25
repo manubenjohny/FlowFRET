@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
@@ -29,10 +30,12 @@ class Study:
         self.log: list[str] = []  # kept with the project
         self.sets: list[Experiment] = []
         self.active = self.new_set()
-        self.together = False  # constructs of all data sets in one order, instead of set by set
+        self.group = samples.BY_SET  # what stands together: a data set, or files with the same label
         self.by = ("name", False)  # key of the order, and whether it is reversed
         self.hand: list[str] = []  # uids in the order made by dragging
         self._rank: dict[str, int] = {}
+        self.group_known = False  # whether the project file said how to group
+        self._ranked = ""  # the group this order was made for
 
     @classmethod
     def of(cls, *sets: Experiment, say: Callable[[str], None] | None = None) -> Study:
@@ -109,34 +112,70 @@ class Study:
         return [f for s in self.sets for f in s.all_files()]
 
     @property
+    def together(self) -> bool:
+        """Constructs of all data sets in one order, instead of set by set."""
+        return self.group != samples.BY_SET
+
+    @property
+    def grouping(self) -> str:
+        """The label that makes a group, also where the program chooses it."""
+        if self.group == samples.AUTO:
+            return samples.best_group([f for s in self.sets for f in s.constructs])
+        return self.group
+
+    def group_of(self, f: DataFile) -> tuple:
+        return samples.group_key(f, self.grouping) if self.together else (self.set_name(f),)
+
+    def group_name(self, f: DataFile) -> str:
+        return samples.group_name(f, self.grouping) if self.together else self.set_name(f)
+
+    def set_group(self, group: str) -> None:
+        self.group, self._rank = group, {}
+
+    def short_sets(self) -> dict[str, str]:
+        """Names of the data sets without the end they all share, for lists with little room."""
+        names = [s.name for s in self.sets if s.constructs]
+        end = os.path.commonprefix([n[::-1] for n in names])[::-1] if len(names) > 1 else ""
+        cut = min((i for i in (end.find(c) for c in "-_ ") if i >= 0), default=-1)
+        end = end[cut:] if cut >= 0 else ""
+        if not all(len(n) > len(end) for n in names):
+            end = ""
+        return {s.name: s.name.removesuffix(end) for s in self.sets}
+
+    @property
     def constructs(self) -> list[DataFile]:
         files = [f for s in self.sets for f in s.constructs]
         if self.together:
-            if any(f.uid not in self._rank for f in files):
+            if self._ranked != self.grouping or any(f.uid not in self._rank for f in files):
                 self._arrange(files)
             files.sort(key=lambda f: self._rank[f.uid])
         return files
 
     def _arrange(self, files) -> None:
-        if self.by[0] == samples.HAND:  # files added since then come last in their construct
+        if self.by[0] == samples.HAND:  # files added since then come last in their group
             place = {uid: i for i, uid in enumerate(self.hand)}
-            files = samples.by_construct(sorted(files, key=lambda f: place.get(f.uid, len(place))))
+            files = samples.by_group(sorted(files, key=lambda f: place.get(f.uid, len(place))), self.grouping)
         else:
-            files = samples.together(self, files, *self.by)
+            files = samples.together(self, files, *self.by, self.grouping)
+        self._ranked = self.grouping
         self._rank = {f.uid: i for i, f in enumerate(files)}
 
     def place(self, files, beside: DataFile, after: bool = False, join: bool = True) -> None:
         """Move files next to another one in the list of all data sets. With ``join`` they
-        become files of its construct; without it whole constructs move."""
-        now = self.constructs
+        get its label and so belong to its group; without it whole groups move."""
+        now, group = self.constructs, self.grouping
         moving = {f.uid for f in files}
         at = now.index(beside) + after
         head = [f for f in now[:at] if f.uid not in moving]
         tail = [f for f in now[at:] if f.uid not in moving]
         for f in files if join else ():
-            if samples.construct_key(f) != samples.construct_key(beside):
-                f.labels = {**f.labels, "Construct": beside.labels.get("Construct") or beside.name}
-        new = samples.by_construct([*head, *(f for f in now if f.uid in moving), *tail])
+            if samples.group_key(f, group) != samples.group_key(beside, group):
+                new = {k: beside.labels.get(k, "") for k in samples.group_fields(group)}
+                if "Construct" in new:
+                    new["Construct"] = new["Construct"] or beside.name
+                f.labels = {k: v for k, v in {**f.labels, **new}.items() if v}
+        new = samples.by_group([*head, *(f for f in now if f.uid in moving), *tail], group)
+        self.set_group(group)  # stays, also if the labels now suggest another one
         self.hand, self.by, self._rank = [f.uid for f in new], (samples.HAND, False), {}
 
     def remove(self, files: Iterable[DataFile]) -> None:

@@ -11,6 +11,7 @@ import numpy as np
 from .. import __version__
 from . import calibration, export, render
 from .experiment import Experiment, Progress, no_progress
+from .fitting import NO_KD
 from .naming import ACCEPTOR, CATEGORIES, DONOR
 from .settings import PlotSettings
 from .stats import prctile
@@ -98,9 +99,7 @@ def _number(v: float, digits: int = 3) -> str:
 
 
 def _kd(t) -> str:
-    if t.undetected and t.kd:
-        return f"> {_number(t.ci[0][0])}"
-    return _number(t.kd) if t.kd else "–"
+    return t.kd_text(_number) or "–"
 
 
 def _range(t) -> str:
@@ -294,6 +293,7 @@ def _curves(pages: _Pages, study, files) -> None:
         t = f.fit
         fig.text(0.08, y + 0.122, export.short(study.label(f), 70), fontsize=8.5, weight="bold")
         value = f"$K_d$ {'' if t.undetected else '= '}{_kd(t)}" if t.kd else "not fitted"
+        value = NO_KD if _kd(t) == NO_KD else value
         value += f" ({_range(t)})" if _range(t) else ""
         fig.text(0.92, y + 0.122, value, fontsize=8.5, ha="right", color="#222222")
         for k, (side, x) in enumerate((("ea", c.dfree), ("ed", c.afree))):

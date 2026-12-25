@@ -5,10 +5,11 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -17,8 +18,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )  # fmt: skip
 
-from ..core import export, render
+from ..core import export, overview, render
+from ..core.fitting import NO_KD
 from ..core.settings import PlotSettings
+from .arrange import Carry, Load, Place, menu_button
 from .controls import FlowLayout, Segment
 from .plots import ACCENT, FIT, GRAY, ink, range_text, readable
 from .theme import color
@@ -29,6 +32,7 @@ PLOT = QRectF(8, 38, 180, 104)
 YLIM = (-0.1, 0.8)
 CELLS = 20_000
 BATCH = 8
+HEAD = 30  # height of the heading of a group
 FILTERS = (("all", "All"), ("fitted", "Fitted"), ("open", "Not fitted"))
 
 
@@ -54,13 +58,24 @@ def thumbnail(study, f, side: str, scale: float) -> tuple[np.ndarray, np.ndarray
 
 
 class _Card(QStyledItemDelegate):
-    def sizeHint(self, _option, _index) -> QSize:
+    def sizeHint(self, _option, index) -> QSize:
+        if index.data(ROLE) is None:  # a heading takes the whole line
+            return QSize(max(self.parent().viewport().width() - 4, 100), HEAD)
         return SIZE + QSize(10, 10)
 
     def paint(self, p: QPainter, option, index) -> None:
         f, picture = index.data(ROLE), index.data(ROLE + 1)
         pal = option.palette
         p.save()
+        if f is None:
+            font = p.font()
+            font.setBold(True)
+            p.setFont(font)
+            p.setPen(QColor(ink()))
+            r = QRectF(option.rect).adjusted(6, 0, -6, -3)
+            p.drawText(r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, index.data(ROLE + 2))
+            p.restore()
+            return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(option.rect).adjusted(5, 5, -5, -5)
         chosen = bool(option.state & option.state.State_Selected)
@@ -75,8 +90,8 @@ class _Card(QStyledItemDelegate):
         fit = f.fit
         text = "not fitted"
         if fit.kd:
-            text = f"{index.data(ROLE + 3)} {'> ' if fit.undetected else ''}"
-            text += readable(fit.ci[0][0] if fit.undetected else fit.kd)
+            text = fit.kd_text(readable)
+            text = text if text == NO_KD else f"{index.data(ROLE + 3)} {text}"
         p.setPen(QColor(ink()))
         p.drawText(QPointF(8, 32), text)
         if mark := range_text(fit):
@@ -104,6 +119,7 @@ class _Card(QStyledItemDelegate):
 class Gallery(QWidget):
     picked = Signal(list)  # files selected here
     opened = Signal(object)  # double click
+    arranged = Signal(list, object, bool, bool)  # files, where: beside this file, after it, join it
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -120,20 +136,25 @@ class Gallery(QWidget):
         self.sides = sides.buttons
         row.addWidget(sides)
         row.addWidget(kinds)
+        self.group_button = menu_button("Group by", "What stands together, here and in the file list")
+        self.sort_button = menu_button("Sort", "Order of groups and files. They can also be dragged")
+        row.addWidget(self.group_button)
+        row.addWidget(self.sort_button)
         self.sides["ed"].setChecked(True)
         lay.addLayout(row)
         self.list = QListWidget()
         self.list.setViewMode(QListWidget.ViewMode.IconMode)
         self.list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.list.setMovement(QListWidget.Movement.Static)
-        self.list.setUniformItemSizes(True)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.list.setItemDelegate(_Card(self.list))
         self.list.itemSelectionChanged.connect(
             lambda: self.picked.emit([it.data(ROLE) for it in self.list.selectedItems()])
         )
-        self.list.itemDoubleClicked.connect(lambda it: self.opened.emit(it.data(ROLE)))
+        self.list.itemDoubleClicked.connect(lambda it: it.data(ROLE) and self.opened.emit(it.data(ROLE)))
+        self.list.itemClicked.connect(self._clicked)
+        self.carry = Carry(self.list.viewport(), self.list, self._take, self._find, self._drop)
         lay.addWidget(self.list, 1)
         self.empty = QLabel()
         self.empty.setObjectName("muted")
@@ -141,6 +162,69 @@ class Gallery(QWidget):
         lay.addWidget(self.empty)
         self._timer = QTimer(self, singleShot=True, interval=0)
         self._timer.timeout.connect(self._draw_some)
+
+    def _group(self, name: str) -> list[QListWidgetItem]:
+        cards = (self.list.item(i) for i in range(self.list.count()))
+        return [it for it in cards if it.data(ROLE) is not None and it.data(ROLE + 5) == name]
+
+    def _clicked(self, it) -> None:
+        """A click on a heading selects its group."""
+        if it.data(ROLE) is None:
+            self.list.blockSignals(True)
+            if not QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.list.clearSelection()
+            for card in self._group(it.data(ROLE + 5)):
+                card.setSelected(True)
+            self.list.blockSignals(False)
+            self.list.itemSelectionChanged.emit()
+
+    def _take(self, pos) -> Load | None:
+        it = self.list.itemAt(pos)
+        if it is None:
+            return None
+        if it.data(ROLE) is None:
+            whole = [c.data(ROLE) for c in self._group(it.data(ROLE + 5))]
+            return Load(whole, True) if self.study.together else None
+        chosen = [c.data(ROLE) for c in self._cards() if c.isSelected()]
+        return Load(chosen if it.isSelected() else [it.data(ROLE)])
+
+    def _cards(self) -> list[QListWidgetItem]:
+        cards = (self.list.item(i) for i in range(self.list.count()))
+        return [it for it in cards if it.data(ROLE) is not None]
+
+    def _drop(self, load: Load, place: Place) -> None:
+        self.arranged.emit(load.files, place.beside, place.after, not load.whole)
+
+    def _find(self, pos, load: Load) -> Place | None:
+        it = self.list.itemAt(pos)
+        if it is None:  # beside the last card of a line, or below everything
+            left = [c for c in self._cards() if self.list.visualItemRect(c).top() <= pos.y()]
+            it = left[-1] if left else None
+        if it is None:
+            return None
+        r, wide = self.list.visualItemRect(it), self.list.viewport().width()
+        part = self._group(it.data(ROLE + 5))
+        if load.whole:
+            if part[0].data(ROLE) in load.files:
+                return None
+            first, last = self.list.visualItemRect(part[0]), self.list.visualItemRect(part[-1])
+            top = first.top() - HEAD
+            after = pos.y() > (top + last.bottom()) / 2
+            y = last.bottom() if after else top
+            return Place(part[-1 if after else 0].data(ROLE), after, QRect(4, y, wide - 8, 3))
+        if it.data(ROLE) is None:
+            it, after = part[0], False
+            r = self.list.visualItemRect(it)
+        else:
+            after = pos.x() > r.center().x()
+        beside = it.data(ROLE)
+        if not self.study.together and any(
+            self.study.owner(f) is not self.study.owner(beside) for f in load.files
+        ):
+            return None  # another day has another calibration
+        return Place(
+            beside, after, QRect(r.right() - 1 if after else r.left(), r.top() + 5, 3, r.height() - 10)
+        )
 
     def _filter(self, key: str) -> None:
         self.show_kind = key
@@ -175,12 +259,20 @@ class Gallery(QWidget):
         self.list.blockSignals(True)
         self.list.clear()
         self._todo = []
-        skip = export.shared_start([f.name for f in shown])
-        for f in shown:
+        skip, before = export.shared_start([f.name for f in shown]), ""
+        sets, names = study.short_sets(), [overview.heading(study, f) for f in shown]
+        for f, group in zip(shown, names, strict=True):
+            if group != before:
+                h = QListWidgetItem(self.list)
+                h.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                h.setData(ROLE + 2, f"{group} ({names.count(group)})")
+                h.setData(ROLE + 5, group)
+                before = group
             it = QListWidgetItem(self.list)
             it.setData(ROLE, f)
+            it.setData(ROLE + 5, group)
             it.setData(ROLE + 2, f.name[skip:])
-            it.setData(ROLE + 4, study.set_name(f) if study.many else "")
+            it.setData(ROLE + 4, sets[study.set_name(f)] if study.many and study.together else "")
             it.setData(ROLE + 3, "Kd")
             value = f"Kd {readable(f.fit.kd)}" if f.fit.kd else "not fitted"
             it.setData(Qt.ItemDataRole.AccessibleTextRole, f"{study.label(f)}, {value}")
@@ -222,6 +314,6 @@ class Gallery(QWidget):
         self.list.blockSignals(True)
         for i in range(self.list.count()):
             it = self.list.item(i)
-            it.setSelected(it.data(ROLE) in files)
+            it.setSelected(it.data(ROLE) is not None and it.data(ROLE) in files)
         self.list.blockSignals(False)
         self.list.viewport().update()

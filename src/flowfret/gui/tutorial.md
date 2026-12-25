@@ -78,17 +78,24 @@ donor and acceptor are calculated from Kd. The dashed line is the stored fit.
 Clicking a column title does the same. **Sample table** in that menu holds construct, treatment,
 time and replicate, read from the file names. Correct them there, then sort or colour by them.
 
-**Constructs of all data sets together**, also in that menu, leaves out the controls and puts the same
-construct from different days under one heading. Click a heading to select all its files, for example
-to fit them with one plateau.
-
-You can also arrange this list by hand: drag a heading to move a construct, or drag files. A file
-dropped among those of another construct then belongs to it; the file itself is not changed. **By
-hand** in the **Sort** menu brings your order back after another sorting. It is saved with the project.
+**Constructs of all data sets together**, also in that menu, leaves out the controls and puts files of
+different days that belong together under one heading. Click a heading to select all its files, for
+example to fit them with one plateau.
 
 **Gallery** shows the curves of all constructs side by side. **Kd plot** shows Kd or Ka of all
 constructs with their ranges, as dots or bars, and saves it as a figure. Double-click a construct
-in either one to open it.
+in either one to open it. A file whose fit gives no Kd keeps its row, marked *no Kd*.
+
+**Group by** and **Sort** above both views arrange them together with the file list. Files can be
+grouped by data set, or by any label of the sample table that differs between them, such as construct
+or treatment. In the Kd plot, **Compact** shows one label per group with its files close together, and
+**One line** puts all files of a group on the same line. With **Bars**, a bar behind these dots ends at
+their median; files without a Kd are not counted in it.
+
+You can also arrange by hand, in the list, the gallery or the Kd plot: drag a heading to move a group,
+or drag files. A file dropped in another group gets the label of that group; the file itself is not
+changed. **By hand** in the **Sort** menu brings your order back after another sorting. It is saved with
+the project.
 
 ## 7. Export
 

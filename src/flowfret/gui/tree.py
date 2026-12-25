@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, Qt, Signal
@@ -11,7 +12,7 @@ from PySide6.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QTre
 from ..core.experiment import DataFile, Experiment
 from ..core.export import shared_start
 from ..core.naming import CATEGORIES, CONSTRUCTS, RED_ONLY
-from ..core.samples import construct_key, fields
+from ..core.samples import fields, group_fields
 from ..core.study import Study
 from .plots import SymbolHeader, range_text, readable
 
@@ -65,7 +66,7 @@ class FileTree(QTreeWidget):
             self.pick(it, add)
 
     def is_construct(self, it) -> bool:
-        """Whether a row is the heading of a construct in the list of all data sets."""
+        """Whether a row is the heading of a group in the list of all data sets."""
         return self.together and any(it is g for g in self.groups)
 
     def pick(self, heading, add: bool = False) -> None:
@@ -172,21 +173,26 @@ class FileTree(QTreeWidget):
         return it
 
     def _fill_together(self, study: Study, keep: set) -> QTreeWidgetItem | None:
-        """One heading per construct; below it the files of every data set. No controls."""
-        files, first = study.constructs, None
-        groups: dict[str, list[DataFile]] = {}
+        """One heading per group; below it the files of every data set. No controls."""
+        files, first, grouping = study.constructs, None, study.grouping
+        groups: dict[tuple, list[DataFile]] = {}
         for f in files:
-            groups.setdefault(construct_key(f), []).append(f)
-        rest = [k for k in fields(files) if k != "Construct"]
+            groups.setdefault(study.group_of(f), []).append(f)
+        differ = lambda k: len({f.labels.get(k, "") for f in files}) > 1  # noqa: E731
+        rest = [k for k in fields(files) if k not in group_fields(grouping) and differ(k)]
+        sets, skip = study.short_sets(), shared_start([f.name for f in files])
+        text = {f.uid: [f.labels[k] for k in rest if f.labels.get(k)] + [f.tag] * bool(f.tag) for f in files}
+        same = Counter((study.set_name(f), study.group_of(f), *text[f.uid]) for f in files)
+        if not text or max(same.values()) > 1 or not all(text.values()):  # the labels do not tell files apart
+            text = {f.uid: [f.name[skip:]] for f in files}
         for key, members in groups.items():
-            name = members[0].labels.get("Construct") or members[0].name
-            g = self._heading(self, f"{name} ({len(members)})", None, key)
+            name = study.group_name(members[0])
+            g = self._heading(self, f"{name} ({len(members)})", None, "|".join(key) or "all")
             g.setToolTip(0, f"{name}\nClick to select its files, Ctrl+click to add them to the selection.\n"
-                            "Drag to move the construct")  # fmt: skip
+                            "Drag to move the group")  # fmt: skip
             self.groups.append(g)
             for f in members:
-                parts = [f.labels[k] for k in rest if f.labels.get(k)] + [f.tag] * bool(f.tag)
-                parts += [study.set_name(f)] * study.many
+                parts = text[f.uid] + [sets[study.set_name(f)]] * study.many
                 it = self._row(g, f, " · ".join(parts) if len(parts) > 1 else f.name, keep)
                 it.setFlags(it.flags() | Qt.ItemFlag.ItemIsDragEnabled)
                 first = first or (it if it.isSelected() else None)
@@ -236,9 +242,7 @@ class FileTree(QTreeWidget):
                     it.setToolTip(1, f"{f.n_gated:,} of {f.n_events:,} events are inside the gates")
                 if c == CONSTRUCTS and f.fit.kd:
                     old = exp.fit_outdated(f)
-                    limit = f.fit.undetected
-                    kd = f"> {readable(f.fit.ci[0][0])}" if limit else readable(f.fit.kd)
-                    it.setText(2, f"{kd}{' *' if old else ''}")
+                    it.setText(2, f"{f.fit.kd_text(readable)}{' *' if old else ''}")
                     it.setText(3, range_text(f.fit))
                     it.setToolTip(2, "* Gates, limits or calibration changed after this fit" if old else "")
                 else:

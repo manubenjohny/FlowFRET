@@ -56,7 +56,7 @@ from ..core import (
     uncertainty,
 )  # fmt: skip
 from ..core.experiment import Cancelled, Experiment
-from ..core.fitting import FREE, FitError, FitResult
+from ..core.fitting import FREE, NO_KD, FitError, FitResult
 from ..core.fret import FitRegion
 from ..core.gating import GateError, in_polygon
 from ..core.history import History
@@ -159,7 +159,7 @@ class MainWindow(QMainWindow):
         self.reported = ""  # state of the analysis in the last report
         self.said.connect(self._log)
         self.study = Study(self.settings, self.say)
-        self.study.together = bool(self.state.get("together"))
+        self.study.set_group(samples.AUTO if self.state.get("together") else samples.BY_SET)
         self.history = History(self.study)
         self.recovery = Recovery()
         self._stored = ""  # state in the recovery copy
@@ -204,6 +204,8 @@ class MainWindow(QMainWindow):
         self.sort_menu = QMenu(self.sort_button, toolTipsVisible=True)
         self.sort_menu.aboutToShow.connect(self._fill_sort_menu)
         self.sort_button.setMenu(self.sort_menu)
+        self.group_menu = QMenu("Group by", self, toolTipsVisible=True)
+        self.group_menu.aboutToShow.connect(self._fill_group_menu)
         row = QHBoxLayout()
         row.addWidget(self.filter, 1)
         row.addWidget(self.sort_button)
@@ -275,6 +277,7 @@ class MainWindow(QMainWindow):
         self.gallery = Gallery()
         self.gallery.picked.connect(self._picked)
         self.gallery.opened.connect(self._open_from_gallery)
+        self.gallery.arranged.connect(self.arrange)
         self.view = QStackedWidget()
         self.view.addWidget(self.split)
         self.view.addWidget(self.gallery)
@@ -282,6 +285,10 @@ class MainWindow(QMainWindow):
         self.overview.picked.connect(self._picked)
         self.overview.opened.connect(self._open_from_gallery)
         self.overview.save_asked.connect(self.save_overview)
+        self.overview.arranged.connect(self.arrange)
+        for w in (self.gallery, self.overview):
+            w.sort_button.setMenu(self.sort_menu)
+            w.group_button.setMenu(self.group_menu)
         self.view.addWidget(self.overview)
         lay.addWidget(self.view, 1)
         self.start = StartPage(
@@ -745,10 +752,11 @@ class MainWindow(QMainWindow):
         files = self.selected(CONSTRUCTS)
         self.fit_box.setEnabled(bool(files))
         r = files[0].fit if files else FitResult()
-        if r.undetected:
-            text = f"Kd > {readable(r.ci[0][0])}"
+        text = r.kd_text(readable)
+        if text == NO_KD:
+            text = "No Kd"
         else:
-            text = f"Kd = {readable(r.kd)}" if r.kd else "Not fitted"
+            text = f"Kd {'' if r.undetected else '= '}{text}" if text else "Not fitted"
         self.kd.setText(pretty(text) if files else "No construct selected")
         ka = export.scientific(r.ka) if r.kd else ""
         if ka and np.isfinite(r.ka_ci).all():
@@ -781,7 +789,7 @@ class MainWindow(QMainWindow):
         at = header.index("Kd")
         for f, row in zip(self.study.constructs, rows, strict=True):
             if f.fit.undetected:
-                row[at] = f"> {readable(f.fit.ci[0][0])}"
+                row[at] = f.fit.kd_text(readable)
             row.insert(at + 1, range_text(f.fit))
         header.insert(at + 1, RANGE)
         self.table.setColumnCount(len(header))
@@ -1012,6 +1020,10 @@ class MainWindow(QMainWindow):
         self._draw()
 
     def _fill_page(self) -> None:
+        names = {samples.BY_SET: "Data set", samples.NO_GROUPS: "No groups"}
+        now = self.study.grouping if self.study.together else samples.BY_SET
+        for w in (self.gallery, self.overview):
+            w.group_button.setText(f"Group by: {names.get(now, now)}")
         if self.view.currentIndex() == 1:
             self.gallery.fill(self.study, self.selected())
         elif self.view.currentIndex() == 2:
@@ -1201,14 +1213,24 @@ class MainWindow(QMainWindow):
         self.study.by = ("", False)
         self.changed("Move files")
 
+    def arrange(self, files, beside, after: bool, join: bool) -> None:
+        """Files or groups were dragged in the gallery or the Kd plot."""
+        if self.study.together:
+            self.place_files(files, beside, after, join)
+        else:
+            exp = self.study.owner(beside)
+            self.move_files(files, CONSTRUCTS, exp.constructs.index(beside) + after, exp)
+
     def place_files(self, files, beside, after: bool, join: bool) -> None:
         """Order the list of all data sets by hand."""
-        before = {f.uid: f.labels.get("Construct") for f in files}
+        before = {f.uid: self.study.group_of(f) for f in files}
         self.study.place(files, beside, after, join)
         self.changed("Move files")
-        if new := [f for f in files if f.labels.get("Construct") != before[f.uid]]:
+        if new := [f for f in files if self.study.group_of(f) != before[f.uid]]:
             many = f"{len(new)} file{'s now belong' if len(new) > 1 else ' now belongs'}"
-            self.statusBar().showMessage(f"{many} to {new[0].labels['Construct']}. Undo takes it back.", 8000)
+            self.statusBar().showMessage(
+                f"{many} to {self.study.group_name(new[0])}. Undo takes it back.", 8000
+            )
 
     def _tree_menu(self, pos) -> None:
         it = self.tree.itemAt(pos)
@@ -1285,9 +1307,10 @@ class MainWindow(QMainWindow):
     def _fill_sort_menu(self) -> None:
         self.sort_menu.clear()
         a = self.sort_menu.addAction("Constructs of all data sets together", self.set_together)
-        a.setToolTip("The same construct from different days under one heading, without the controls")
+        a.setToolTip("Files of different days that belong together under one heading, without the controls")
         a.setCheckable(True)
         a.setChecked(self.study.together)
+        self.sort_menu.addMenu(self.group_menu)
         self.sort_menu.addSeparator()
         by, down = self.study.by
         fields = samples.fields(self.study.constructs)
@@ -1298,7 +1321,9 @@ class MainWindow(QMainWindow):
             a.setChecked(key == by)
         if self.study.together:
             a = self.sort_menu.addAction("By hand", lambda: self.sort_constructs(samples.HAND))
-            a.setToolTip("Drag files, or the heading of a construct, to where you want them")
+            a.setToolTip(
+                "Drag files or headings to where you want them, in the list, the gallery or the Kd plot"
+            )
             a.setCheckable(True)
             a.setChecked(by == samples.HAND)
             a.setEnabled(bool(self.study.hand))
@@ -1307,9 +1332,25 @@ class MainWindow(QMainWindow):
 
     def set_together(self) -> None:
         """Switch between a list by data set and one by construct."""
-        self.state["together"] = self.study.together = not self.study.together
-        self.study.sort(*self.study.by)
-        self.refresh_all()
+        self.set_group(samples.BY_SET if self.study.together else samples.AUTO)
+
+    def set_group(self, group: str) -> None:
+        """What stands together in the list, the gallery and the Kd plot."""
+        self.state["together"] = group != samples.BY_SET
+        self.study.set_group(group)
+        self.changed("Group")
+
+    def _fill_group_menu(self) -> None:
+        self.group_menu.clear()
+        now = self.study.grouping if self.study.together else samples.BY_SET
+        found = samples.groupings(self.study.constructs) or ["Construct"]
+        if self.study.together and now not in (*found, samples.NO_GROUPS):
+            found = [now, *found]
+        for key, text in ((samples.BY_SET, "Data set"), *((k, k) for k in found),
+                          (samples.NO_GROUPS, "No groups")):  # fmt: skip
+            a = self.group_menu.addAction(text, lambda k=key: self.set_group(k))
+            a.setCheckable(True)
+            a.setChecked(key == now)
 
     def sort_constructs(self, by: str) -> None:
         """Order every data set. The same again reverses it; equal files keep their order."""
@@ -1345,7 +1386,8 @@ class MainWindow(QMainWindow):
         # How plots and figures look belongs to the person, not the project
         study.settings.plot, study.settings.figure = self.settings.plot, self.settings.figure
         study.name_sets()
-        study.together = bool(self.state.get("together"))
+        if not study.group_known:
+            study.set_group(samples.AUTO if self.state.get("together") else samples.BY_SET)
         self.study, self.path, self.unsaved = study, path, False
         self.history = History(study)
         self.recovery.clear()

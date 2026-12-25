@@ -8,13 +8,14 @@ import numpy as np
 import pytest
 
 pytest.importorskip("pytestqt")
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QPushButton, QTextBrowser
 
 import synth
-from flowfret.core import pipeline, project, render
+from flowfret.core import overview, pipeline, project, render, samples
 from flowfret.core.experiment import Cancelled
-from flowfret.core.fitting import NONE_NOTE
+from flowfret.core.fitting import NONE_NOTE, FitResult
 from flowfret.core.settings import FigureSettings, Settings
 from flowfret.core.study import Study
 from flowfret.gui import dialogs, figure, fitting, forms, gating, jobs, main, plots, recovery, red
@@ -61,9 +62,6 @@ def draw(qtbot, plot, pts):
     for x, y in pts:
         qtbot.mouseClick(plot.viewport(), Qt.MouseButton.LeftButton, pos=pixel(plot, x, y))
     qtbot.keyClick(plot, Qt.Key.Key_Return)
-
-
-from PySide6.QtCore import QPointF  # noqa: E402
 
 
 def test_folder_to_fit(window, data, monkeypatch, tmp_path, qtbot):
@@ -588,7 +586,7 @@ def test_constructs_of_all_data_sets_together(days, monkeypatch, qtbot):
     tree.itemClicked.emit(tree.topLevelItem(1), 0)
     picked = days.selected()
     assert len(picked) == 4 and {study.set_name(f) for f in picked} == {e.name for e in study.sets}
-    assert "20260309_example" in "".join(tree.topLevelItem(1).child(i).text(0) for i in range(4))
+    assert "20260309" in "".join(tree.topLevelItem(1).child(i).text(0) for i in range(4))
     accept(monkeypatch, fitting.FitDialog, lambda d: d.modes.button(1).click())
     days.fit_selected()
     assert all(f.fit.kd == pytest.approx(3000, rel=0.15) for f in picked)
@@ -604,7 +602,6 @@ def test_constructs_of_all_data_sets_together(days, monkeypatch, qtbot):
 
 def test_order_by_hand(days, monkeypatch, qtbot, tmp_path):
     """Files and whole constructs are dragged in the list of all data sets."""
-    from PySide6.QtCore import QPointF
     from PySide6.QtGui import QDragMoveEvent, QDropEvent
 
     tree, study = days.tree, days.study
@@ -663,8 +660,193 @@ def test_order_by_hand(days, monkeypatch, qtbot, tmp_path):
     del mine[5]
     assert order() == mine
     again = project.load(project.save(study, tmp_path / "hand"))
-    again.together = True
+    assert again.group == study.group
     assert [f.uid for f in again.constructs] == mine
+
+
+def drag(qtbot, view, start, end):
+    """The way of a mouse from one place to another."""
+    left = Qt.MouseButton.LeftButton
+    qtbot.mousePress(view, left, pos=start)
+    for pos in (start + QPoint(0, 20), end):
+        move = QMouseEvent(QEvent.Type.MouseMove, QPointF(pos), QPointF(view.mapToGlobal(pos)), left, left,
+                           Qt.KeyboardModifier.NoModifier)  # fmt: skip
+        QApplication.sendEvent(view, move)
+    qtbot.mouseRelease(view, left, pos=end)
+
+
+def fit_quickly(study):
+    """Values without a fit, in the order of the files."""
+    for i, f in enumerate(study.constructs):
+        kd = 1000.0 * (i + 1)
+        ci = np.array([[0.9 * kd, 1.1 * kd], [0.4, 0.4], [0.4, 0.4]])
+        f.fit = FitResult(kd=kd, ea_max=0.4, ed_max=0.4, ci=ci)
+
+
+@pytest.fixture
+def arranged(days):
+    days.resize(1400, 900)
+    if days.study.by != ("name", False):
+        days.sort_constructs("name")
+    days.set_group("Construct")
+    fit_quickly(days.study)
+    return days
+
+
+def test_kd_plot_is_grouped_and_dragged(arranged, qtbot):
+    study, w = arranged.study, arranged.overview
+    arranged.checks["overview"].click()
+    QApplication.processEvents()
+    names = lambda: [t.split("+")[0][4:] for _, t in w.heads]  # noqa: E731
+    assert names() == ["Medium", "Strong", "Weak"] and w.group_button.text() == "Group by: Construct"
+    assert w.rows[0].name.endswith("20260302") and len({r.name for r in w.rows}) == len(w.rows)
+
+    def at(y):
+        return w.plot.mapFromScene(w.plot.plotItem.vb.mapViewToScene(QPointF(0, y)))
+
+    def middle(y):
+        return QPoint(w.plot.width() // 2, at(y).y())
+
+    view, files = w.plot.viewport(), study.constructs
+    # The heading of the last group goes above the first one
+    drag(qtbot, view, middle(w.heads[2][0]), middle(w.y[0] - 0.3))
+    assert names() == ["Weak", "Medium", "Strong"] and study.by[0] == "hand"
+    assert arranged.tree.topLevelItem(0).text(0).startswith("Ven-Weak")
+    # A file within its group, then into another one
+    f = study.constructs[3]
+    drag(qtbot, view, middle(w.y[3]), middle(w.y[0] - 0.3))
+    assert study.constructs[0] is f and names() == ["Weak", "Medium", "Strong"]
+    drag(qtbot, view, middle(w.y[0]), middle(w.y[4] + 0.3))
+    assert f.labels["Construct"] == "Ven-Medium+Cer-Partner" and study.constructs[4] is f
+    arranged.undo()
+    assert f.labels["Construct"] == "Ven-Weak+Cer-Partner" and study.constructs[0] is f
+    # A click on a heading selects the group; a click beside nothing changes nothing
+    qtbot.mouseClick(view, Qt.MouseButton.LeftButton, pos=middle(w.heads[1][0]))
+    assert arranged.selected() == study.constructs[4:8]
+    # Compact: one label per group, any row moves the group
+    w.layouts["compact"].click()
+    assert len(w.heads) == 3 and w.y[1] - w.y[0] < 0.5 < w.y[4] - w.y[3]
+    drag(qtbot, view, middle(w.y[9]), middle(w.y[0]))
+    assert names() == ["Strong", "Weak", "Medium"]
+    assert len(w.figure().axes[0].get_yticks()) == 3
+    # One line per group: a click takes the dot under the mouse, or beside the dots the group
+    w.shapes["bars"].click()
+    w.layouts["line"].click()
+    assert w.lines < 4 and len(set(w.y)) == 3 and w.bars
+    middle = {g: m for g, (_, m, _) in overview.medians(w.rows, w.y).items()}
+    part = [r.value for r in w.rows if r.group == w.rows[4].group]
+    assert middle[w.rows[4].group] == np.median(part) and "of 4 files" in w.describe_group(w.rows[4].group)
+    ax = w.figure().axes[0]
+    assert w.log_on and ax.get_xscale() == "log"  # the bars end at the median
+    assert [b.get_x() + b.get_width() for b in ax.patches] == pytest.approx(list(middle.values()))
+    assert len(ax.lines[0].get_xdata()) == 12
+    spot = lambda i: w.plot.mapFromScene(  # noqa: E731
+        w.plot.plotItem.vb.mapViewToScene(QPointF(w.x[i], w.y[i]))
+    )
+    qtbot.mouseClick(view, Qt.MouseButton.LeftButton, pos=spot(5))
+    assert arranged.selected() == [w.rows[5].file]
+    qtbot.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(20, spot(5).y()))
+    assert arranged.selected() == study.constructs[4:8]
+    drag(qtbot, view, spot(9), spot(0) - QPoint(0, 5))
+    assert names() == ["Medium", "Strong", "Weak"]
+    assert len(set(w.figure().axes[0].lines[0].get_ydata())) == 3
+    arranged.set_group(samples.NO_GROUPS)
+    assert (
+        not w.heads
+        and not w.layouts["compact"].isEnabled()
+        and w.group_button.text() == "Group by: No groups"
+    )
+    assert len(w.rows) == len(files)
+    arranged.set_group(samples.BY_SET)
+    assert [t for _, t in w.heads] == [e.name for e in study.sets]
+
+
+def test_files_are_dragged_within_a_data_set(arranged, qtbot):
+    """Grouped by data set, files stay with their calibration."""
+    study, w = arranged.study, arranged.overview
+    arranged.set_group(samples.BY_SET)
+    arranged.checks["overview"].click()
+    QApplication.processEvents()
+    middle = lambda y: QPoint(  # noqa: E731
+        w.plot.width() // 2, w.plot.mapFromScene(w.plot.plotItem.vb.mapViewToScene(QPointF(0, y))).y()
+    )
+    before, view = list(study.constructs), w.plot.viewport()
+    drag(qtbot, view, middle(w.y[0]), middle(w.y[8]))  # another day: no
+    assert study.constructs == before
+    drag(qtbot, view, middle(w.y[2]), middle(w.y[0] - 0.3))
+    assert study.constructs == [before[2], *before[:2], *before[3:]]
+
+
+def test_gallery_is_grouped_and_dragged(arranged, qtbot):
+    study, g = arranged.study, arranged.gallery
+    arranged.checks["gallery"].click()
+    QApplication.processEvents()
+    heads = lambda: [it for it in map(g.list.item, range(g.list.count())) if it.data(ROLE) is None]  # noqa: E731
+    names = lambda: [it.data(ROLE + 2).split("+")[0][4:] for it in heads()]  # noqa: E731
+    assert names() == ["Medium", "Strong", "Weak"] and g.list.count() == 12 + 3
+    rect = lambda it: g.list.visualItemRect(it)  # noqa: E731
+    assert len({rect(it).top() for it in heads()}) == 3 and rect(heads()[0]).width() > 400  # a line each
+    view = g.list.viewport()
+    drag(qtbot, view, rect(heads()[1]).center(), rect(heads()[0]).center())
+    assert names() == ["Strong", "Medium", "Weak"]
+    g.list.clearSelection()
+    f, left = study.constructs[1], rect(g._cards()[0])
+    drag(qtbot, view, rect(g._cards()[1]).center(), left.center() - QPoint(40, 0))
+    assert study.constructs[0] is f and [t.data(ROLE) for t in g._cards()] == study.constructs
+    g.list.scrollToTop()
+    qtbot.mouseClick(view, Qt.MouseButton.LeftButton, pos=rect(heads()[0]).center())
+    assert arranged.selected() == study.constructs[:4]
+
+
+def test_group_by_the_label_that_differs(arranged):
+    """All files have the same construct here, and the treatment tells them apart."""
+    study = arranged.study
+    for i, f in enumerate(study.constructs):
+        f.labels = {"Construct": "Same", "Treatment": ("1-23", "12-3", "CT full", "CT_full")[i % 4]}
+    arranged.set_group(samples.AUTO)
+    assert study.grouping == "Treatment"
+    assert [arranged.tree.topLevelItem(i).text(0) for i in range(3)] == [
+        "1-23 (3)",
+        "12-3 (3)",
+        "CT full (6)",
+    ]
+    arranged._fill_group_menu()
+    on = {a.text(): a.isChecked() for a in arranged.group_menu.actions()}
+    assert on == {"Data set": False, "Treatment": True, "No groups": False}
+    last = study.constructs[-1]
+    arranged.place_files([last], study.constructs[0], False, True)
+    assert last.labels == {"Construct": "Same", "Treatment": "1-23"}
+    study.sort("kd")
+    middle = [np.median([f.fit.kd for f in study.constructs if study.group_of(f) == k])
+              for k in dict.fromkeys(map(study.group_of, study.constructs))]  # fmt: skip
+    assert len(middle) == 3 and middle[0] <= middle[-1]
+
+
+def test_file_without_kd_keeps_its_place(arranged):
+    """FRET below zero gives neither a Kd nor a limit."""
+    study, w = arranged.study, arranged.overview
+    f = study.constructs[1]
+    f.fit = FitResult(kd=1.6e9, ea_max=0.3, ed_max=0.3, n=1.0, note="no binding detected: x",
+                      ka_ci=np.array([-7e-7, -6e-7]))  # fmt: skip
+    study.constructs[2].fit = FitResult()
+    arranged.refresh_all()
+    arranged.checks["overview"].click()
+    assert len(w.rows) == 12 and [r.missing("kd") for r in w.rows[:4]] == ["", "no Kd", "not fitted", ""]
+    assert w.plot.plotItem.vb.viewRange()[0][1] < 5  # the axis belongs to the others
+    assert overview.missing(w.rows, w.y, "ka", "compact")[0][1] == "no Ka, not fitted"
+    heads = [(0.0, w.rows[0].group)]
+    assert overview.labels(w.rows, [0] * 12, heads, "kd", "line")[0].endswith("(no Kd, not fitted)")
+    texts = [t.get_text() for t in w.figure().axes[0].texts]
+    assert "no Kd" in texts and "not fitted" in texts
+    assert arranged.tree.topLevelItem(0).child(1).text(2) == "no Kd"
+    shown = [arranged.table.item(1, c) for c in range(arranged.table.columnCount())]
+    assert "no Kd" in [it.text() for it in shown if it] and "nan" not in "".join(
+        it.text() for it in shown if it
+    )
+    for g in study.constructs:
+        g.fit = f.fit
+    arranged.refresh_all()
+    assert len(w.rows) == 12 and w.empty.isHidden()
 
 
 def test_data_sets_in_the_window(days, monkeypatch, qtbot, tmp_path):

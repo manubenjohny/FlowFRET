@@ -72,31 +72,78 @@ def order_key(value: str) -> tuple:
     return 0, natural_key(value)
 
 
-def construct_key(f) -> str:
-    """The same for constructs whose names differ only in case, spaces or dashes."""
-    name = f.labels.get("Construct") or f.name
-    return re.sub(r"[^\w+]|_", "", name.lower()) or name
+BY_SET, AUTO, NO_GROUPS = "", "auto", "none"  # group by data set, by the label that fits, not at all
+BOTH = "Construct and treatment"
 
 
-def together(study, files, by: str, descending: bool = False) -> list:
-    """Files of all data sets, those of the same construct next to each other.
+def group_fields(group: str) -> tuple[str, ...]:
+    """The labels that make a group."""
+    return {BOTH: ("Construct", "Treatment"), NO_GROUPS: (), BY_SET: ()}.get(group, (group,))
 
-    The first file of each construct decides the place of the construct.
-    """
-    rest = [k for k in fields(files) if k not in ("Construct", "Replicate")] + ["Replicate"]
+
+def _value(f, field: str) -> str:
+    return f.labels.get(field, "") or (f.name if field == "Construct" else "")
+
+
+def _plain(text: str) -> str:
+    """The same for names that differ only in case, spaces or dashes. 1-23 and 12-3 stay apart."""
+    text = re.sub(r"(?<=\d)(?:[^\w+]|_)+(?=\d)", "\0", text.lower())
+    return re.sub(r"[^\w+\0]|_", "", text).replace("\0", "-") or text
+
+
+def group_key(f, group: str) -> tuple[str, ...]:
+    return tuple(_plain(_value(f, k)) for k in group_fields(group))
+
+
+def group_name(f, group: str) -> str:
+    names = [v for k in group_fields(group) if (v := _value(f, k))]
+    if names:
+        return " · ".join(names)
+    return "All constructs" if group == NO_GROUPS else f"No {group.lower()}"
+
+
+def groupings(files) -> list[str]:
+    """Labels worth grouping by: those that differ between the files."""
+    many = [k for k in fields(files) if k != "Replicate" and len({group_key(f, k) for f in files}) > 1]
+    return many + [BOTH] * ({"Construct", "Treatment"} <= set(many))
+
+
+def best_group(files) -> str:
+    """Construct, unless all files have the same one: then the next label that differs."""
+    return next(iter(groupings(files)), "Construct")
+
+
+def together(study, files, by: str, descending: bool = False, group: str = "Construct") -> list:
+    """Files of all data sets, those of the same group next to each other.
+
+    Groups are ordered by the median of their files, or by name."""
+    own = group_fields(group)
+    rest = [k for k in fields(files) if k not in (*own, "Replicate")] + ["Replicate"]
     files = sorted(files, key=lambda f: [order_key(f.labels.get(k, "")) for k in rest])
-    if by == "name" or not by:
-        files.sort(key=lambda f: natural_key(f.labels.get("Construct") or f.name), reverse=descending)
-    else:
-        files = sort_files(study, files, by, descending)
-    return by_construct(files)
-
-
-def by_construct(files) -> list:
-    """Files of the same construct next to each other, where its first file is."""
-    groups: dict[str, list] = {}
+    if by in ("name", ""):
+        if not own:
+            return sort_files(study, files, "name", descending)
+        files.sort(key=lambda f: [order_key(_value(f, k)) for k in own], reverse=descending)
+        return by_group(files, group)
+    files = sort_files(study, files, by, descending)
+    if not own or by in own:
+        return by_group(files, group)
+    value = {f.uid: sort_value(study, f, by) for f in files}
+    found: dict[tuple, list] = {}
     for f in files:
-        groups.setdefault(construct_key(f), []).append(f)
+        if value[f.uid] is not None:
+            found.setdefault(group_key(f, group), []).append(value[f.uid])
+    middle = {k: sorted(v)[(len(v) - 1) // 2] for k, v in found.items()}
+    have = [f for f in files if group_key(f, group) in middle]
+    have.sort(key=lambda f: middle[group_key(f, group)], reverse=descending)
+    return by_group([*have, *(f for f in files if group_key(f, group) not in middle)], group)
+
+
+def by_group(files, group: str) -> list:
+    """Files of the same group next to each other, where its first file is."""
+    groups: dict[tuple, list] = {}
+    for f in files:
+        groups.setdefault(group_key(f, group), []).append(f)
     return [f for g in groups.values() for f in g]
 
 
@@ -109,21 +156,25 @@ SORTS = {
 }
 
 
+def sort_value(study, f, by: str):
+    """What a file is sorted by; None where there is no value."""
+    if by == "kd":
+        return f.fit.kd if f.fit.kd > 0 else None
+    if by == "range":
+        lo, hi = f.fit.kd_range
+        return None if hi != hi else hi / lo if lo > 0 else float("inf")
+    if by == "cells":
+        return study.n_cells(f) if f.events and study.ready(f) else f.n_gated
+    if by == "name":
+        return natural_key(f.name)
+    k = order_key(f.labels.get(by, ""))
+    return None if k == (1,) else k
+
+
 def sort_files(study, files, by: str, descending: bool = False) -> list:
     """Files ordered by a key of ``SORTS`` or a label. Files without a value come last."""
-
-    def key(f):
-        if by == "kd":
-            return f.fit.kd if f.fit.kd > 0 else None
-        if by == "range":
-            lo, hi = f.fit.kd_range
-            return None if hi != hi else hi / lo if lo > 0 else float("inf")
-        if by == "cells":
-            return study.n_cells(f) if f.events and study.ready(f) else f.n_gated
-        if by == "name":
-            return natural_key(f.name)
-        k = order_key(f.labels.get(by, ""))
-        return None if k == (1,) else k
-
-    have = [f for f in files if key(f) is not None]
-    return sorted(have, key=key, reverse=descending) + [f for f in files if key(f) is None]
+    value = {f.uid: sort_value(study, f, by) for f in files}
+    have = [f for f in files if value[f.uid] is not None]
+    return sorted(have, key=lambda f: value[f.uid], reverse=descending) + [
+        f for f in files if value[f.uid] is None
+    ]

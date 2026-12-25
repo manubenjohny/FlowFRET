@@ -12,7 +12,7 @@ from .. import __version__
 from . import calibration, naming, samples
 from .experiment import STEP_CATEGORY, DataFile, Experiment, Progress, no_progress, parallel
 from .fcs import open_fcs
-from .fitting import FREE, KD_ONLY, TOGETHER, FitError, FitResult, fit_cells
+from .fitting import FREE, KD_ONLY, NO_KD, TOGETHER, FitError, FitResult, fit_cells
 from .fret import RED_FIELDS
 from .gating import GateError, auto_gate, consensus_gates
 from .naming import CONSTRUCTS, RED_ONLY
@@ -260,7 +260,8 @@ def fit_all(
     for f in (f for f in files if f in done):
         res = f.fit
         note = f"  ({res.note})" if res.note else ""
-        value = f"Kd > {res.ci[0][0]:.4g}" if res.undetected else f"Kd = {res.kd:.4g}"
+        text = res.kd_text("{:.4g}".format) or NO_KD
+        value = text if text == NO_KD else f"Kd {text}" if res.undetected else f"Kd = {text}"
         exp.owner(f).say(f"{f.name}: {value}, EAmax = {res.ea_max:.4g}, EDmax = {res.ed_max:.4g}{note}")
     return len(done)
 
