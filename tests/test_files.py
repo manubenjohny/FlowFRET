@@ -2,6 +2,7 @@
 
 import csv
 import json
+import re
 
 import h5py
 import numpy as np
@@ -13,7 +14,7 @@ from flowfret import cli
 from flowfret.core import binding, export, legacy, pipeline, project, report
 from flowfret.core.fret import Calibration, FitRegion
 from flowfret.core.history import History
-from flowfret.core.settings import Settings
+from flowfret.core.settings import FigureSettings, Settings
 from flowfret.core.study import Study
 
 
@@ -207,6 +208,44 @@ def test_figure_styles(fitted, tmp_path, style):
     fig = export.figure_file(fitted, fitted.constructs[0], style, (0, 1e5), (-0.1, 0.8))
     export.save_figure(fig, tmp_path / "f.svg")
     assert (tmp_path / "f.svg").stat().st_size > 5000
+
+
+@pytest.mark.parametrize("log", [False, True])
+def test_figure_size_and_lines(fitted, tmp_path, log):
+    """Axes of 4 x 3 cm; axes, ticks and fit 0.5 points thick with round ends."""
+    fitted.settings.plot.log_x = log
+    try:
+        fig = export.figure_file(fitted, fitted.constructs[0], export.ON_SCREEN, (0, 1.2e5), (-0.1, 0.8))
+    finally:
+        fitted.settings.plot.log_x = False
+    for ax in fig.axes:
+        assert ax.get_position().size * fig.get_size_inches() * 2.54 == pytest.approx([4, 3])
+    export.save_figure(fig, tmp_path / "f.svg")
+    lines = re.findall(r'style="([^"]*stroke:[^"]*)"', (tmp_path / "f.svg").read_text(encoding="utf-8"))
+    assert len(lines) >= 8
+    assert all("stroke-width: 0.5" in s and "stroke-linecap: round" in s for s in lines)
+
+
+def test_figure_settings_change_the_figure(fitted, tmp_path):
+    look = FigureSettings(width=6, height=2, axis_line=1.25, fit_line=0, round_ends=False, x_step=5e4,
+                          label_size=12, names=False, dpi=300)  # fmt: skip
+    fig = export.figure_file(fitted, fitted.constructs[0], "Black dots", (0, 1e5), (-0.1, 0.8), figure=look)
+    ax = fig.axes[0]
+    assert ax.get_position().size * fig.get_size_inches() * 2.54 == pytest.approx([6, 2])
+    assert [t for t in ax.get_xticks() if 0 <= t <= 1e5] == [0, 5e4, 1e5]
+    assert ax.images[0].get_array().shape[:2] == (round(2 / 2.54 * 300), round(6 / 2.54 * 300))
+    export.save_figure(fig, tmp_path / "f.svg")
+    text = (tmp_path / "f.svg").read_text(encoding="utf-8")
+    assert "stroke-width: 1.25" in text and f"stroke: {look.fit_color}" not in text
+    assert "linecap: round" not in text and fitted.constructs[0].name not in text
+
+
+def test_quality_of_the_cells(fitted, tmp_path):
+    """1200 dpi unless told otherwise, compressed without loss."""
+    fig = export.figure_file(fitted, fitted.constructs[0], "Density dots", (0, 1e5), (-0.1, 0.8))
+    assert fig.axes[0].images[0].get_array().shape == (1417, 1890, 4)
+    export.save_figure(fig, tmp_path / "f.pdf")
+    assert (tmp_path / "f.pdf").stat().st_size < 1.5e6
 
 
 @pytest.mark.parametrize("ending", ["pdf", "png"])

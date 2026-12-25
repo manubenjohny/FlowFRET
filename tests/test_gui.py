@@ -1,6 +1,7 @@
 """The window, driven the way a person would, on synthetic data."""
 
 import re
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -14,8 +15,9 @@ import synth
 from flowfret.core import pipeline, project, render
 from flowfret.core.experiment import Cancelled
 from flowfret.core.fitting import NONE_NOTE
+from flowfret.core.settings import FigureSettings, Settings
 from flowfret.core.study import Study
-from flowfret.gui import dialogs, fitting, forms, gating, jobs, main, plots, recovery, red
+from flowfret.gui import dialogs, figure, fitting, forms, gating, jobs, main, plots, recovery, red
 from flowfret.gui.plots import Cloud, CloudPlot
 
 
@@ -295,8 +297,39 @@ def test_limits_dialog(ready, monkeypatch):
     assert ready.exp.n_cells(f) < n
 
 
+def test_figure_options(ready, monkeypatch, tmp_path):
+    screen = asdict(ready.settings.plot)
+
+    def change(d):
+        d.boxes["width"].setValue(5)
+        d.boxes["fit_line"].setValue(1)
+        d.boxes["dot_size"].setValue(1.5)
+        d.ticks["names"].setChecked(False)
+        d.styles.setCurrentIndex(1)
+        d._style(1)
+        d.draw()
+        assert not d.preview.picture.isNull()
+        assert d.look.style == "density" and d.look.dot_size == pytest.approx(5)
+
+    accept(monkeypatch, figure.ExportFigureDialog, change)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "f.pdf"), ""))
+    ready.export_figure()
+    assert (tmp_path / "f.pdf").exists()
+    kept = Settings.load().figure  # for the next figure and the next start
+    assert (kept.width, kept.fit_line, kept.names) == (5, 1, False)
+    assert asdict(ready.settings.plot) == screen, "the plots on the screen stay as they are"
+
+    def back(d):
+        assert d.boxes["width"].value() == 5
+        d.reset()
+        assert d.figure == FigureSettings() and d.boxes["width"].value() == 4
+
+    accept(monkeypatch, figure.ExportFigureDialog, back)
+    ready.export_figure()
+
+
 def test_exports(ready, monkeypatch, tmp_path):
-    accept(monkeypatch, dialogs.ExportFigureDialog, lambda d: d.what.setCurrentIndex(2))
+    accept(monkeypatch, figure.ExportFigureDialog, lambda d: d.what.setCurrentIndex(2))
     for name, call in (
         ("f.png", ready.export_figure),
         ("r.csv", ready.export_table),

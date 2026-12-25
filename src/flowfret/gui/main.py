@@ -75,13 +75,13 @@ from ..core.settings import Settings, cache_dir, config_dir
 from ..core.study import Study
 from .controls import PlotBar, StartPage, choice, toggle
 from .dialogs import (
-    ExportFigureDialog,
     GFDialog,
     InspectDialog,
     LimitsDialog,
     LoadDialog,
     SpuriousDialog,
 )  # fmt: skip
+from .figure import ExportFigureDialog
 from .fitting import FitDialog
 from .forms import NumberEdit, SettingsDialog, read_only
 from .gallery import Gallery
@@ -1307,7 +1307,8 @@ class MainWindow(QMainWindow):
         return answer == b.Discard
 
     def _use(self, study: Study, path: Path | None) -> None:
-        study.settings.plot = self.settings.plot  # how plots look belongs to the person, not the project
+        # How plots and figures look belongs to the person, not the project
+        study.settings.plot, study.settings.figure = self.settings.plot, self.settings.figure
         study.name_sets()
         self.study, self.path, self.unsaved = study, path, False
         self.history = History(study)
@@ -1715,10 +1716,12 @@ class MainWindow(QMainWindow):
         chosen = [f for f in self.selected(CONSTRUCTS) if f in files]
         xs, ys = zip(*(p.view() for p in self.fret), strict=True)  # both panels get the same axes
         xlim, ylim = ((min(a[0] for a in v), max(a[1] for a in v)) for v in (xs, ys))
-        d = ExportFigureDialog(len(chosen), len(files), xlim, ylim, self)
+        d = ExportFigureDialog(self.study, chosen, files, xlim, ylim, self)
         if not d.exec():
             return
-        what, style, limits = d.what.currentData(), d.style_box.currentText(), d.limits()
+        what, look, limits = d.what.currentData(), d.look, d.limits()
+        self.settings.figure = self.study.settings.figure = d.figure
+        self._save_settings()
         if what == "each" and not chosen:
             self.constructs_or_warn()
             return
@@ -1732,7 +1735,7 @@ class MainWindow(QMainWindow):
 
         def work(progress):
             if what != "each":
-                fig = export.figure_all(self.study, files, what, style, *limits,
+                fig = export.figure_all(self.study, files, what, look, *limits,
                                         progress=lambda a, t: progress(0.6 * a, t))  # fmt: skip
                 progress(0.6, "Writing the figure")
                 export.save_figure(fig, target)
@@ -1744,7 +1747,7 @@ class MainWindow(QMainWindow):
                 path = (
                     target if len(chosen) == 1 else target.with_name(f"{target.stem}_{safe}{target.suffix}")
                 )
-                export.save_figure(export.figure_file(self.study, f, style, *limits), path)
+                export.save_figure(export.figure_file(self.study, f, look, *limits), path)
                 out.append(path)
             return out
 

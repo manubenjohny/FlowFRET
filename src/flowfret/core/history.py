@@ -25,7 +25,7 @@ class Snapshot:
 
 def _settings_key(s: Settings) -> dict:
     d = s.to_dict()  # how plots look and where files are cached is not part of the analysis
-    return {k: v for k, v in d.items() if k not in ("plot", "storage")}
+    return {k: v for k, v in d.items() if k not in ("plot", "figure", "storage")}
 
 
 def take(study: Study) -> Snapshot:
@@ -56,7 +56,7 @@ def take(study: Study) -> Snapshot:
 def put_back(study: Study, snap: Snapshot) -> None:
     now = study.settings
     settings = copy.deepcopy(snap.settings)
-    settings.plot, settings.storage = now.plot, now.storage
+    settings.plot, settings.figure, settings.storage = now.plot, now.figure, now.storage
     study.sets = [s[0] for s in snap.sets]
     study.settings = settings
     study.active = snap.active

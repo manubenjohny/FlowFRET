@@ -16,7 +16,7 @@ from .binding import MODELS
 from .experiment import DataFile, Experiment
 from .fitting import FitResult
 from .fret import CELL_COLUMNS, RED_FIELDS
-from .settings import PlotSettings
+from .settings import FigureSettings, PlotSettings
 from .study import Study
 
 SUMMARY = (
@@ -152,8 +152,10 @@ STYLES: dict[str, dict] = {  # name -> changes to the plot settings
 }  # fmt: skip
 
 
-def look_of(plot: PlotSettings, style: str) -> PlotSettings:
+def look_of(plot: PlotSettings, style: str | PlotSettings) -> PlotSettings:
     """Plot settings for a named style; only "As on screen" keeps overlays and the log axis."""
+    if isinstance(style, PlotSettings):
+        return style
     if style == ON_SCREEN:
         return plot
     plain = {"norm_x": False, "lines": False, "medians": False, "log_x": False}
@@ -164,9 +166,10 @@ SIDES = {
     "ea": (r"$D_\mathrm{free}$ (a.u.)", r"$E_\mathrm{A}$"),
     "ed": (r"$A_\mathrm{free}$ (a.u.)", r"$E_\mathrm{D}$"),
 }
-FIT_COLOR = "#dc3c3d"
-AXES_CM = (5.0, 3.0)
-DOTS_DPI = 600
+FIT_COLOR = FigureSettings.fit_color
+FONTS = ("Arial", "Helvetica", "Times New Roman", "DejaVu Sans")
+DOT = 0.3  # size of a dot in a figure to its size on screen
+MAX_PIXELS = 150e6  # of a PNG or TIFF: 0.6 GB while it is written
 DRAW_LIMIT = 1_000_000
 
 
@@ -203,27 +206,64 @@ def kd_band(r: FitResult, side: str, x: np.ndarray) -> tuple[np.ndarray, np.ndar
     return None if curves[0] is None else (curves[0], curves[1])
 
 
-def draw(ax, exp, f: DataFile, side: str, style: str, xlim, ylim, dpi: float = DOTS_DPI) -> None:
-    """One file. The cells are a 600 dpi picture; lines, medians and text stay vectors."""
-    from matplotlib.collections import LineCollection
-    from matplotlib.ticker import FuncFormatter, MaxNLocator
+def fonts() -> list[str]:
+    """The fonts for figures that this computer has."""
+    from matplotlib import font_manager
 
-    look = look_of(exp.settings.plot, style)
-    c = exp.cells(f, limit=DRAW_LIMIT)
+    have = {f.name for f in font_manager.fontManager.ttflist}
+    return [f for f in FONTS if f in have]
+
+
+def _font(name: str) -> dict:
+    """matplotlib settings that write text and symbols such as E_A in one font."""
+    if name == "DejaVu Sans" or name not in fonts():
+        return {}
+    symbols = {"mathtext.rm": name, "mathtext.it": f"{name}:italic", "mathtext.bf": f"{name}:bold"}
+    return {"font.family": name, "mathtext.fontset": "custom", **symbols}
+
+
+def thin_axes(ax, look: FigureSettings | None = None) -> None:
+    """Left and bottom axis with thin lines. Call it last: it styles the ticks in use."""
+    from matplotlib.markers import MarkerStyle
+
+    look = look or FigureSettings()
+    ends = {"capstyle": "round", "joinstyle": "round"} if look.round_ends else {}
+    ax.spines[["top", "right"]].set_visible(False)
+    for spine in ax.spines.values():
+        spine.set(linewidth=look.axis_line, **ends)
+    ax.tick_params(which="both", width=look.axis_line)
+    if not look.round_ends:
+        return
+    for axis in (ax.xaxis, ax.yaxis):
+        for tick in axis.get_major_ticks(len(axis.get_majorticklocs())):
+            line = tick.tick1line
+            line.set_marker(MarkerStyle(line.get_marker(), capstyle="round"))
+
+
+def draw(ax, exp, f: DataFile, side: str, style: str | PlotSettings, xlim, ylim,
+         dpi: float = 0, figure: FigureSettings | None = None, dot: float = DOT,
+         limit: int = DRAW_LIMIT) -> None:  # fmt: skip
+    """One file. The cells are a picture; lines, medians and text stay vectors."""
+    from matplotlib.collections import LineCollection
+    from matplotlib.ticker import FuncFormatter, MaxNLocator, MultipleLocator
+
+    look, figure = look_of(exp.settings.plot, style), figure or FigureSettings()
+    dpi = dpi or figure.dpi
+    c = exp.cells(f, limit=limit)
     x, y = (c.dfree, c.ea) if side == "ea" else (c.afree, c.ed)
     scaled = np.log10 if look.log_x else np.asarray
     if look.log_x:
         first = xlim[0] if xlim[0] > 0 else xlim[1] / 1e4
         xlim = (float(np.log10(first)), float(np.log10(xlim[1])))
-    w, h = (round(v / 2.54 * dpi) for v in AXES_CM)
+    wide, high = ax.get_position().size * ax.figure.get_size_inches()
+    w, h = round(wide * dpi), round(high * dpi)
     with np.errstate(all="ignore"):
         counts = render.count_pixels(scaled(x), y, xlim, ylim, w, h)
-    # A panel is about a third of its size on screen, and so are the dots
-    picture = render.paint([counts], [(25, 25, 25)], look, dpi / 72 * 0.37)
+    picture = render.paint([counts], [(25, 25, 25)], look, dpi / 72 * dot)
     ax.imshow(picture, extent=(*xlim, *ylim), origin="lower", aspect="auto", interpolation="none")
     if look.lines:
         lines = render.contour_lines(counts, xlim, ylim, look.norm_x)
-        ax.add_collection(LineCollection(lines, colors="#333333", linewidths=0.6))
+        ax.add_collection(LineCollection(lines, colors="#333333", linewidths=0.5))
     if look.medians:
         kd = f.fit.kd if f.fit.kd > 0 else exp.settings.fit.default_kd
         mx, my = binned(x, y, kd)
@@ -233,32 +273,47 @@ def draw(ax, exp, f: DataFile, side: str, style: str, xlim, ylim, dpi: float = D
     ys = fit_curve(f.fit, side, 10**grid if look.log_x else grid)
     band = kd_band(f.fit, side, 10**grid if look.log_x else grid) if look.kd_band else None
     if band is not None:
-        ax.fill_between(grid, *band, color=FIT_COLOR, alpha=0.22, lw=0)
-    if ys is not None:
-        ax.plot(grid, ys, color=FIT_COLOR, lw=1.5)
+        ax.fill_between(grid, *band, color=figure.fit_color, alpha=0.22, lw=0)
+    if ys is not None and figure.fit_line > 0:
+        ends = "round" if figure.round_ends else "butt"
+        ax.plot(grid, ys, color=figure.fit_color, lw=figure.fit_line, solid_capstyle=ends)
     ax.set(xlim=xlim, ylim=ylim)
-    ax.xaxis.set_major_locator(MaxNLocator(4, integer=look.log_x))
+    fits = int(wide * 2.54 / (1.3 * figure.number_size / 7))  # numbers side by side
+    ax.xaxis.set_major_locator(MaxNLocator(min(max(fits, 2), 6), integer=look.log_x))
+    for axis, step, (a, b) in ((ax.xaxis, figure.x_step, xlim), (ax.yaxis, figure.y_step, ylim)):
+        if step > 0 and 1 <= (b - a) / step <= 40 and not (look.log_x and axis is ax.xaxis):
+            axis.set_major_locator(MultipleLocator(step))
     text = (lambda v, _: f"$10^{{{v:g}}}$") if look.log_x else (lambda v, _: f"{v:,.0f}")
     ax.xaxis.set_major_formatter(FuncFormatter(text))
-    ax.set_xlabel(SIDES[side][0], fontsize=8)
-    ax.set_ylabel(SIDES[side][1], fontsize=8)
-    ax.tick_params(direction="out", labelsize=7, length=3)
-    ax.spines[["top", "right"]].set_visible(False)
+    ax.set_xlabel(SIDES[side][0], fontsize=figure.label_size)
+    ax.set_ylabel(SIDES[side][1], fontsize=figure.label_size)
+    ax.tick_params(direction="out", labelsize=figure.number_size, length=figure.tick_length)
+    thin_axes(ax, figure)
 
 
-def _grid(cols: int, rows: int, title: str = ""):
+def _grid(cols: int, rows: int, look: FigureSettings, title: str = ""):
     """Figure with axes of a fixed physical size; returns (figure, axes row by row)."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
-    (w, h), (left, right, dx) = AXES_CM, (1.8, 0.8, 2.0)
-    top, bottom, dy = (1.8 if title else 0.9), 1.4, 1.8
+    w, h = look.width, look.height
+    k = max(look.label_size / 8, look.number_size / 7)  # larger text needs more room
+    left, right, dx, bottom, dy = (k * v for v in (1.8, 0.8, 2.0, 1.4, 1.8))
+    top = k * (1.8 if title else 0.9)
     fw = left + cols * w + (cols - 1) * dx + right
     fh = bottom + rows * h + (rows - 1) * dy + top
     fig = Figure(figsize=(fw / 2.54, fh / 2.54), dpi=150, facecolor="white")
     FigureCanvasAgg(fig)
     if title:
-        fig.text(0.5, 1 - 0.6 / fh, title, ha="center", va="center", fontsize=9, weight="bold")
+        fig.text(
+            0.5,
+            1 - 0.6 * k / fh,
+            title,
+            ha="center",
+            va="center",
+            fontsize=look.label_size + 1,
+            weight="bold",
+        )
     axes = [
         fig.add_axes([(left + c * (w + dx)) / fw, 1 - (top + (r + 1) * h + r * dy) / fh, w / fw, h / fh])
         for r in range(rows)
@@ -282,37 +337,66 @@ def shared_start(names: list[str]) -> int:
     return cut if cut >= 10 and all(len(n) > cut for n in names) else 0
 
 
-def figure_file(exp, f: DataFile, style: str, xlim, ylim):
-    """E_A and E_D of one file side by side."""
-    fig, axes = _grid(2, 1)
-    for ax, side in zip(axes, SIDES, strict=True):
-        draw(ax, exp, f, side, style, xlim, ylim)
-    axes[0].set_title(short(exp.label(f), 60), fontsize=8, loc="left")
+def figure_file(exp, f: DataFile, style: str | PlotSettings, xlim, ylim, figure=None, **options):
+    """E_A and E_D of one file side by side. Sizes and lines are in the settings under "figure"."""
+    import matplotlib
+
+    look = figure or exp.settings.figure
+    with matplotlib.rc_context(_font(look.font)):
+        fig, axes = _grid(2, 1, look)
+        for ax, side in zip(axes, SIDES, strict=True):
+            draw(ax, exp, f, side, style, xlim, ylim, figure=look, **options)
+        if look.names:
+            axes[0].set_title(short(exp.label(f), 60), fontsize=look.label_size, loc="left")
+    fig.font, fig.quality = look.font, look.dpi
     return fig
 
 
-def figure_all(exp, files: Sequence[DataFile], side: str, style: str, xlim, ylim, progress=None):
-    """One panel per file."""
+def figure_all(exp, files: Sequence[DataFile], side: str, style: str | PlotSettings, xlim, ylim,
+               progress=None, figure: FigureSettings | None = None, total: int = 0, **options):  # fmt: skip
+    """One panel per file. ``total`` stands in the title when only some of them are drawn."""
+    import matplotlib
+
+    look = figure or exp.settings.figure
     n = len(files)
     cols = n if n <= 3 else math.ceil(math.sqrt(n))
-    fig, axes = _grid(cols, math.ceil(n / cols), f"{SIDES[side][1]} – {n} files")
-    for k, f in enumerate(files):
-        if progress:
-            progress(k / n, f"Drawing {k + 1} of {n}")
-        draw(axes[k], exp, f, side, style, xlim, ylim)
-        folder = f"\n{short(exp.set_name(f))}" if getattr(exp, "many", False) else ""
-        axes[k].set_title(short(f.name) + folder, fontsize=7)
-    for ax in axes[n:]:
-        ax.remove()
+    with matplotlib.rc_context(_font(look.font)):
+        title = f"{SIDES[side][1]} – {total or n} files" if look.names else ""
+        fig, axes = _grid(cols, math.ceil(n / cols), look, title)
+        for k, f in enumerate(files):
+            if progress:
+                progress(k / n, f"Drawing {k + 1} of {n}")
+            draw(axes[k], exp, f, side, style, xlim, ylim, figure=look, **options)
+            folder = f"\n{short(exp.set_name(f))}" if getattr(exp, "many", False) else ""
+            if look.names:
+                axes[k].set_title(short(f.name) + folder, fontsize=look.number_size)
+        for ax in axes[n:]:
+            ax.remove()
+    fig.font, fig.quality = look.font, look.dpi
     return fig
+
+
+def pixels(fig, dpi: float) -> np.ndarray:
+    """A figure as an RGBA picture, for the screen."""
+    import matplotlib
+
+    with matplotlib.rc_context(_font(getattr(fig, "font", ""))):
+        fig.set_dpi(dpi)
+        fig.canvas.draw()
+    return np.asarray(fig.canvas.buffer_rgba())
 
 
 def save_figure(fig, path: str | Path) -> None:
-    """PDF, SVG, PNG or TIFF by file ending; bitmaps of large figures stay under 12000 px."""
+    """PDF, SVG, PNG or TIFF by file ending. Every format is compressed without loss."""
     import matplotlib
 
-    dpi = min(600, 12000 / max(fig.get_size_inches()))
+    dpi = min(getattr(fig, "quality", 600), math.sqrt(MAX_PIXELS / math.prod(fig.get_size_inches())))
+    options = (
+        {"pil_kwargs": {"compression": "tiff_lzw"}} if Path(path).suffix.lower() in (".tif", ".tiff") else {}
+    )
 
     # Text stays editable in Illustrator and Inkscape
-    with matplotlib.rc_context({"pdf.fonttype": 42, "svg.fonttype": "none"}):
-        fig.savefig(path, dpi=dpi)
+    with matplotlib.rc_context(
+        {"pdf.fonttype": 42, "svg.fonttype": "none"} | _font(getattr(fig, "font", ""))
+    ):
+        fig.savefig(path, dpi=dpi, **options)

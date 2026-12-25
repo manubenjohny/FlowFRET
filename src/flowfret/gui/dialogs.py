@@ -16,14 +16,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
 )  # fmt: skip
 
-from ..core import calibration, export
+from ..core import calibration
 from ..core.experiment import DataFile, Experiment
 from ..core.gating import in_polygon
 from ..core.naming import CATEGORIES, CONSTRUCTS, RED_ONLY
@@ -141,42 +140,6 @@ class LimitsDialog(QDialog):
                 changed = True
         self.exp.limits_manual |= changed
         return changed
-
-
-class ExportFigureDialog(QDialog):
-    def __init__(self, n_selected: int, n_all: int, xlim, ylim, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Export figure")
-        form = QFormLayout(self)
-        self.what = QComboBox()
-        self.what.addItem(f"Selected files ({n_selected}), EA and ED of each", "each")
-        for side, name in (("ea", "EA"), ("ed", "ED")):
-            self.what.addItem(f"All files ({n_all}) on one page, {name}", side)
-        form.addRow("Figure", self.what)
-        self.style_box = QComboBox()
-        self.style_box.addItems(export.STYLES)
-        form.addRow("Style", self.style_box)
-        self.edits = [NumberEdit(float(f"{v:.3g}")) for v in (*xlim, *ylim)]
-        for k, name in enumerate(("Free partner", "FRET efficiency")):
-            row = QHBoxLayout()
-            row.addWidget(self.edits[2 * k])
-            row.addWidget(QLabel("to"))
-            row.addWidget(self.edits[2 * k + 1])
-            form.addRow(name, row)
-        form.addRow(button_box(self, "Export…"))
-
-    def limits(self):
-        v = [e.value() for e in self.edits]
-        return (v[0], v[1]), (v[2], v[3])
-
-    def accept(self) -> None:
-        for e in self.edits:
-            e._commit()
-        (x0, x1), (y0, y1) = self.limits()
-        if x1 > x0 and y1 > y0:
-            super().accept()
-        else:
-            QMessageBox.warning(self, "Export figure", "Each range needs the smaller number first.")
 
 
 class GFDialog(QDialog):

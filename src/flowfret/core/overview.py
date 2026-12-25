@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .experiment import DataFile
-from .export import scientific, shared_start, short
+from .export import scientific, shared_start, short, thin_axes
 
 TITLES = {"kd": "$K_d$ (a.u.)", "ka": "$K_a$ (1/a.u.)"}
 COLOR, PALE = "#1f6cb8", "#bcd3ea"
@@ -89,7 +89,7 @@ def figure(rows: Sequence[Value], what: str, bars: bool, log: bool):
     """Constructs from top to bottom. Limits are open triangles that point away from the known side."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
-    from matplotlib.ticker import FuncFormatter, MaxNLocator
+    from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator, NullFormatter
 
     names = [short(r.name, 44) for r in rows]
     left = 0.6 + 0.15 * max(map(len, names), default=0)
@@ -121,8 +121,10 @@ def figure(rows: Sequence[Value], what: str, bars: bool, log: bool):
                     textcoords="offset points", va="center", fontsize=7, weight="bold")  # fmt: skip
     if log:
         ax.set_xscale("log")
-        if what == "kd":
-            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))
+        near = x1 / x0 < 30  # a short axis needs more numbers than the powers of ten
+        ax.xaxis.set_major_locator(LogLocator(subs=(1, 2, 5) if near else (1,)))
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: number(v, what)))
+        ax.xaxis.set_minor_formatter(NullFormatter())
     else:
         ax.xaxis.set_major_locator(MaxNLocator(5))
         if what == "kd":
@@ -132,5 +134,5 @@ def figure(rows: Sequence[Value], what: str, bars: bool, log: bool):
     ax.tick_params(axis="x", labelsize=7, length=3)
     ax.tick_params(axis="y", length=0)
     ax.xaxis.get_offset_text().set_fontsize(7)
-    ax.spines[["top", "right"]].set_visible(False)
+    thin_axes(ax)
     return fig

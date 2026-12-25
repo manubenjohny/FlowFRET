@@ -136,6 +136,26 @@ class PlotSettings:
 
 
 @dataclass
+class FigureSettings:
+    """Exported figures. Sizes of the axes in cm, everything else in points."""
+
+    width: float = 4.0
+    height: float = 3.0
+    axis_line: float = 0.5
+    round_ends: bool = True
+    tick_length: float = 3.0
+    x_step: float = 0.0  # between the numbers of an axis; 0 chooses round ones
+    y_step: float = 0.0
+    fit_line: float = 0.5  # 0 leaves the fit out
+    fit_color: str = "#dc3c3d"
+    label_size: float = 8.0
+    number_size: float = 7.0
+    font: str = "DejaVu Sans"
+    names: bool = True  # of the files, above the plots
+    dpi: int = 1200  # of the cells, a picture in PDF and SVG too, and of PNG and TIFF files
+
+
+@dataclass
 class StorageSettings:
     cache_above_mb: float = 32.0  # larger FCS files get a column cache on disk
     cache_limit_gb: float = 20.0
@@ -150,6 +170,7 @@ class Settings:
     channels: ChannelSettings = field(default_factory=ChannelSettings)
     autoload: AutoLoadSettings = field(default_factory=AutoLoadSettings)
     plot: PlotSettings = field(default_factory=PlotSettings)
+    figure: FigureSettings = field(default_factory=FigureSettings)
     storage: StorageSettings = field(default_factory=StorageSettings)
 
     def to_dict(self) -> dict[str, Any]:

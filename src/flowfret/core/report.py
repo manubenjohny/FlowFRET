@@ -194,7 +194,7 @@ def _cloud(ax, x, y, look: PlotSettings, xlabel: str, ylabel: str) -> None:
     ax.ticklabel_format(style="sci", scilimits=(-2, 4))
     for t in (ax.xaxis.get_offset_text(), ax.yaxis.get_offset_text()):
         t.set_fontsize(6)
-    ax.spines[["top", "right"]].set_visible(False)
+    export.thin_axes(ax)
 
 
 def _calibration(pages: _Pages, e: Experiment) -> None:
@@ -283,7 +283,7 @@ def _dimers(ax, e: Experiment) -> None:
     ax.set_ylabel("YFP FRET / CFP direct", fontsize=7.5)
     ax.set_title(f"Dimers: G = {e.cal.g:.4g}, F = {e.cal.f:.4g}", fontsize=7.5)
     ax.tick_params(labelsize=6)
-    ax.spines[["top", "right"]].set_visible(False)
+    export.thin_axes(ax)
 
 
 def _curves(pages: _Pages, study, files) -> None:
@@ -300,7 +300,7 @@ def _curves(pages: _Pages, study, files) -> None:
             ax = fig.add_axes([0.12 + k * 0.44, y, 0.36, 0.108])
             x = x[np.isfinite(x)]
             top = float(prctile(x, 99.5)) * 1.1 if x.size else 1.0
-            export.draw(ax, study, f, side, "Density dots", (0, top or 1.0), (-0.1, 0.8), dpi=DPI)
+            export.draw(ax, study, f, side, "Density dots", (0, top or 1.0), (-0.1, 0.8), dpi=DPI, dot=0.5)
     pages.add(fig)
 
 

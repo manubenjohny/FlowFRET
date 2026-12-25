@@ -84,6 +84,7 @@ in either one to open it.
 
 **Export > PDF report** writes the gates, calibration, curves, results and settings of the whole
 analysis into one document. Tables and single figures are in the same menu.
+**Figure** shows a preview where axes, lines, text and colours can be adjusted before the export.
 
 **Edit > Undo** takes back any step. Unsaved work is copied every minute and offered again if the
 program did not close properly.
