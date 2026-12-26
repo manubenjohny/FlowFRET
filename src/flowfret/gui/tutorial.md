@@ -107,5 +107,9 @@ analysis into one document. Tables and single figures are in the same menu.
 plots. Drag them from there onto the page of a figure in Panelwise. **Copy** is for programs such as
 Word and PowerPoint.
 
+**Copy data**, above the Kd plot, copies the values with a column for every group, as Excel and Prism
+expect them. In Prism paste into the first row; the names become the column titles. **Values
+only** is for tables that take nothing but numbers. Files without a measured Kd are left out.
+
 **Edit > Undo** takes back any step. Unsaved work is copied every minute and offered again if the
 program did not close properly.

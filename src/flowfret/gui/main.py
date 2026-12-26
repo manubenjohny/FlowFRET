@@ -48,6 +48,7 @@ from ..core import (
     checks,
     example,
     export,
+    overview,
     pipeline,
     project,
     report,
@@ -288,6 +289,7 @@ class MainWindow(QMainWindow):
         self.overview.opened.connect(self._open_from_gallery)
         self.overview.save_asked.connect(self.save_overview)
         self.overview.send_asked.connect(self.send_overview)
+        self.overview.copy_asked.connect(self.copy_overview)
         self.overview.arranged.connect(self.arrange)
         for w in (self.gallery, self.overview):
             w.sort_button.setMenu(self.sort_menu)
@@ -1048,6 +1050,21 @@ class MainWindow(QMainWindow):
             return [send.write(fig, send.new_folder(), f"{self.overview.what.capitalize()} plot")]
 
         self._send(work)
+
+    def copy_overview(self, named: bool) -> None:
+        """The values of the Kd plot, a column per group, to paste into a table."""
+        what, values = self.overview.what.capitalize(), self.overview.rows
+        names, rows, out = overview.columns(values, what)
+        if not rows:
+            self.statusBar().showMessage(f"There is no {what} to copy.", 6000)
+            return
+        grouped = any(r.group for r in values)
+        table = [names, *rows] if named else rows if grouped else [r[1:] for r in rows]
+        QApplication.clipboard().setText("\n".join("\t".join(r) for r in table))
+        text = f"{len(values) - out} {what} values copied" + (f", in {len(names)} columns" if grouped else "")
+        if out:
+            text += f"; {out} {'file' if out == 1 else 'files'} without a measured {what} left out"
+        self.statusBar().showMessage(f"{text}.", 10_000)
 
     def _send(self, work) -> None:
         """Show the figures that ``work`` makes as tiles to drag into another program."""

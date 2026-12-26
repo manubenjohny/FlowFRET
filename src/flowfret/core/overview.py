@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import groupby
+from itertools import groupby, zip_longest
 
 import numpy as np
 
@@ -69,6 +69,23 @@ def values(study, files: Sequence[DataFile], what: str = "kd") -> list[Value]:
 
 APART, COMPACT, LINE = "", "compact", "line"  # files on lines of their own, close together, on one line
 CLOSE, GAP = 0.45, 0.5  # compact: distance of the files of a group, and extra space between groups
+
+
+def columns(rows: Sequence[Value], what: str) -> tuple[list[str], list[list[str]], int]:
+    """The values as a table with a column per group, one below the other: (names, rows, files left out).
+
+    This is what Prism calls a column table. A limit is not a measured value and is left out, like
+    files without a usable Kd. Without groups the files are the rows, named in the first column.
+    """
+    known = [r for r in rows if np.isfinite(r.value) and not r.limit]
+    out = len(rows) - len(known)
+    text = [f"{float(f'{r.value:.6g}'):.15g}" for r in known]  # 1653950 rather than 1.65395e+06
+    if not any(r.group for r in rows):
+        return ["File", what.capitalize()], [[r.name, t] for r, t in zip(known, text, strict=True)], out
+    parts: dict[str, list[str]] = {r.group: [] for r in rows}  # an empty group keeps its column
+    for r, t in zip(known, text, strict=True):
+        parts[r.group].append(t)
+    return list(parts), [list(row) for row in zip_longest(*parts.values(), fillvalue="")], out
 
 
 def places(rows: Sequence[Value], layout: str = APART) -> tuple[np.ndarray, list, float]:

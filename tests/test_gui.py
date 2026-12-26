@@ -810,6 +810,29 @@ def test_files_are_dragged_within_a_data_set(arranged, qtbot):
     assert study.constructs == [before[2], *before[:2], *before[3:]]
 
 
+def test_kd_values_are_copied_in_columns(arranged):
+    study, w = arranged.study, arranged.overview
+    arranged.checks["overview"].click()
+    study.constructs[0].fit.kd = 1653946.35
+    study.constructs[1].fit = FitResult(kd=1.6e9, ea_max=0.3, ed_max=0.3, note=f"{NONE_NOTE}: x")
+    arranged._fill_page()
+    named, plain = w.copy_button.menu().actions()
+    named.trigger()
+    rows = [r.split("\t") for r in QApplication.clipboard().text().split("\n")]
+    assert rows[0] == [f"Ven-{k}+Cer-Partner" for k in ("Medium", "Strong", "Weak")]
+    assert rows[1:] == [["1653950", "5000", "9000"], ["3000", "6000", "10000"],
+                        ["4000", "7000", "11000"], ["", "8000", "12000"]]  # fmt: skip
+    text = arranged.statusBar().currentMessage()
+    assert text == "11 Kd values copied, in 3 columns; 1 file without a measured Kd left out."
+    plain.trigger()
+    assert QApplication.clipboard().text().split("\n") == ["\t".join(r) for r in rows[1:]]
+    # Without groups the files are the rows
+    arranged.set_group(samples.NO_GROUPS)
+    named.trigger()
+    rows = QApplication.clipboard().text().split("\n")
+    assert rows[0] == "File\tKd" and len(rows) == 12 and rows[-1].endswith("\t12000")
+
+
 def test_gallery_is_grouped_and_dragged(arranged, qtbot):
     study, g = arranged.study, arranged.gallery
     arranged.checks["gallery"].click()

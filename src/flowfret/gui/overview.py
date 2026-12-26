@@ -7,7 +7,7 @@ from html import escape
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QEvent, QPointF, QRect, Qt, Signal
-from PySide6.QtWidgets import QLabel, QPushButton, QScrollArea, QToolTip, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QMenu, QPushButton, QScrollArea, QToolTip, QVBoxLayout, QWidget
 
 from ..core import overview
 from ..core.export import short
@@ -20,11 +20,15 @@ ROW, LEAST = 26, 15  # height of a construct; the plot scrolls when there is les
 LONG = 25  # with more lines there are numbers above the plot, too
 
 
+COPIES = (("With column names", True), ("Values only", False))
+
+
 class Overview(QWidget):
     picked = Signal(list)  # a click on a construct
     opened = Signal(object)  # double click
     save_asked = Signal()
     send_asked = Signal()
+    copy_asked = Signal(bool)  # with names
     arranged = Signal(list, object, bool, bool)  # files, where: beside this file, after it, join it
 
     def __init__(self, parent=None):
@@ -52,6 +56,11 @@ class Overview(QWidget):
         self.send = QPushButton("To Panelwise…")
         self.send.setToolTip("Opens a small window with the plot, to drag into Panelwise")
         self.send.clicked.connect(self.send_asked)
+        self.copy_button = menu_button("Copy data", "A column for every group, to paste into Excel or Prism")
+        copies = QMenu(self.copy_button)
+        for text, named in COPIES:
+            copies.addAction(text, lambda n=named: self.copy_asked.emit(n))
+        self.copy_button.setMenu(copies)
         ways = (
             (overview.APART, "Rows", "A row with its name for every file"),
             (overview.COMPACT, "Compact", "One label per group, with its files close together"),
@@ -63,7 +72,7 @@ class Overview(QWidget):
         self.group_button = menu_button("Group by", "What stands together, here and in the file list")
         self.sort_button = menu_button("Sort", "Order of groups and files. They can also be dragged")
         for w in (values, shapes, self.log, layouts, self.group_button, self.sort_button, self.save,
-                  self.send):  # fmt: skip
+                  self.send, self.copy_button):  # fmt: skip
             bar.addWidget(w)
         lay.addLayout(bar)
         self.plot = pg.PlotWidget()
@@ -133,6 +142,7 @@ class Overview(QWidget):
         self.scroll.setVisible(bool(rows))
         self.save.setEnabled(bool(rows))
         self.send.setEnabled(bool(rows))
+        self.copy_button.setEnabled(bool(rows))
         self.empty.setVisible(not rows)
         self.log.setEnabled(self._log_fits)
         item = self.plot.plotItem
