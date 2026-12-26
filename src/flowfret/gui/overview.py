@@ -24,6 +24,7 @@ class Overview(QWidget):
     picked = Signal(list)  # a click on a construct
     opened = Signal(object)  # double click
     save_asked = Signal()
+    send_asked = Signal()
     arranged = Signal(list, object, bool, bool)  # files, where: beside this file, after it, join it
 
     def __init__(self, parent=None):
@@ -48,6 +49,9 @@ class Overview(QWidget):
         self.log.clicked.connect(lambda: self._draw())
         self.save = QPushButton("Save figure…")
         self.save.clicked.connect(self.save_asked)
+        self.send = QPushButton("To Panelwise…")
+        self.send.setToolTip("Opens a small window with the plot, to drag into Panelwise")
+        self.send.clicked.connect(self.send_asked)
         ways = (
             (overview.APART, "Rows", "A row with its name for every file"),
             (overview.COMPACT, "Compact", "One label per group, with its files close together"),
@@ -58,7 +62,8 @@ class Overview(QWidget):
         self.layouts[overview.APART].setChecked(True)
         self.group_button = menu_button("Group by", "What stands together, here and in the file list")
         self.sort_button = menu_button("Sort", "Order of groups and files. They can also be dragged")
-        for w in (values, shapes, self.log, layouts, self.group_button, self.sort_button, self.save):
+        for w in (values, shapes, self.log, layouts, self.group_button, self.sort_button, self.save,
+                  self.send):  # fmt: skip
             bar.addWidget(w)
         lay.addLayout(bar)
         self.plot = pg.PlotWidget()
@@ -120,13 +125,14 @@ class Overview(QWidget):
         self.chosen = {f.uid for f in files}
         self._draw()
 
-    def figure(self):
-        return overview.figure(self.rows, self.what, self.bars, self.log_on, self.packed)
+    def figure(self, font: str = ""):
+        return overview.figure(self.rows, self.what, self.bars, self.log_on, self.packed, font)
 
     def _draw(self) -> None:
         rows, log = self.rows, self.log_on
         self.scroll.setVisible(bool(rows))
         self.save.setEnabled(bool(rows))
+        self.send.setEnabled(bool(rows))
         self.empty.setVisible(not rows)
         self.log.setEnabled(self._log_fits)
         item = self.plot.plotItem

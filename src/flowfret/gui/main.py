@@ -71,8 +71,9 @@ from ..core.naming import (
     SORT_MODES,
     SPURIOUS,
 )  # fmt: skip
-from ..core.settings import Settings, cache_dir, config_dir
+from ..core.settings import FigureSettings, Settings, cache_dir, config_dir
 from ..core.study import Study
+from . import send
 from .controls import PlotBar, StartPage, choice, toggle
 from .dialogs import (
     GFDialog,
@@ -153,6 +154,7 @@ class MainWindow(QMainWindow):
         self.state = self._read_state()
         self.path: Path | None = None
         self.unsaved = False
+        self.sending: send.SendWindow | None = None  # figures on their way to another program
         self.fit_mode = FREE
         self.shown = CONSTRUCTS  # category on the plots
         self.findings: list[checks.Finding] = []
@@ -285,6 +287,7 @@ class MainWindow(QMainWindow):
         self.overview.picked.connect(self._picked)
         self.overview.opened.connect(self._open_from_gallery)
         self.overview.save_asked.connect(self.save_overview)
+        self.overview.send_asked.connect(self.send_overview)
         self.overview.arranged.connect(self.arrange)
         for w in (self.gallery, self.overview):
             w.sort_button.setMenu(self.sort_menu)
@@ -1038,6 +1041,25 @@ class MainWindow(QMainWindow):
         )  # fmt: skip
         if name:
             self._export("Save figure", lambda _p: export.save_figure(self.overview.figure(), name) or [name])
+
+    def send_overview(self) -> None:
+        def work(_progress):
+            fig = self.overview.figure(export.for_programs(FigureSettings()).font)
+            return [send.write(fig, send.new_folder(), f"{self.overview.what.capitalize()} plot")]
+
+        self._send(work)
+
+    def _send(self, work) -> None:
+        """Show the figures that ``work`` makes as tiles to drag into another program."""
+        was = self.unsaved
+        sheets = self.run("Figures for Panelwise", work)
+        self.unsaved = was
+        self.refresh()
+        if sheets:
+            if self.sending is not None:
+                self.sending.close()
+            self.sending = send.SendWindow(sheets)
+            self.sending.show()
 
     def _picked(self, files) -> None:
         self.tree.fill(self.study, files)
@@ -1803,6 +1825,9 @@ class MainWindow(QMainWindow):
         if what == "each" and not chosen:
             self.constructs_or_warn()
             return
+        if d.send:
+            self._send(lambda p: self._sheets(p, what, chosen if what == "each" else files, look, limits))
+            return
         name, _ = QFileDialog.getSaveFileName(
             self, "Export figure", str(Path(self._start_folder()) / "figure.pdf"),
             "PDF (*.pdf);;SVG (*.svg);;PNG (*.png);;TIFF (*.tif)",
@@ -1821,7 +1846,7 @@ class MainWindow(QMainWindow):
             out = []
             for k, f in enumerate(chosen):
                 progress(k / len(chosen), f"Drawing {f.name}")
-                safe = re.sub(r'[<>:"/\\|?*]', "_", f.name)
+                safe = export.file_name(f.name)
                 path = (
                     target if len(chosen) == 1 else target.with_name(f"{target.stem}_{safe}{target.suffix}")
                 )
@@ -1830,6 +1855,21 @@ class MainWindow(QMainWindow):
             return out
 
         self._export("Export figure", work)
+
+    def _sheets(self, progress, what: str, files, look, limits) -> list:
+        """Every plot as a figure of its own, or all files on one page."""
+        folder, figure = send.new_folder(), export.for_programs(self.settings.figure)
+        if what != "each":
+            fig = export.figure_all(self.study, files, what, look, *limits, figure=figure,
+                                    progress=lambda a, t: progress(0.8 * a, t))  # fmt: skip
+            return [send.write(fig, folder, f"{what.upper()} of {len(files)} files")]
+        out = []
+        for k, f in enumerate(files):
+            progress(k / len(files), f"Drawing {f.name}")
+            for side in export.SIDES:
+                fig = export.figure_file(self.study, f, look, *limits, figure=figure, sides=(side,))
+                out.append(send.write(fig, folder, f"{f.name} {side.upper()}"))
+        return out
 
     def export_report(self) -> None:
         if not self.study.all_files():
@@ -2022,6 +2062,8 @@ class MainWindow(QMainWindow):
             ev.ignore()
             return
         self.autosave.stop()
+        if self.sending is not None:
+            self.sending.close()
         self.recovery.close()
         self._save_settings()
         self.state["geometry"] = bytes(self.saveGeometry().toBase64()).decode()

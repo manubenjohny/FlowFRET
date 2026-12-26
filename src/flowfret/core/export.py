@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import math
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -214,7 +215,7 @@ def fonts() -> list[str]:
     return [f for f in FONTS if f in have]
 
 
-def _font(name: str) -> dict:
+def font_settings(name: str) -> dict:
     """matplotlib settings that write text and symbols such as E_A in one font."""
     if name == "DejaVu Sans" or name not in fonts():
         return {}
@@ -337,17 +338,32 @@ def shared_start(names: list[str]) -> int:
     return cut if cut >= 10 and all(len(n) > cut for n in names) else 0
 
 
-def figure_file(exp, f: DataFile, style: str | PlotSettings, xlim, ylim, figure=None, **options):
-    """E_A and E_D of one file side by side. Sizes and lines are in the settings under "figure"."""
+def file_name(name: str) -> str:
+    """A name without the characters that file names cannot have."""
+    return re.sub(r'[<>:"/\\|?*]', "_", name)
+
+
+def for_programs(look: FigureSettings) -> FigureSettings:
+    """The same with a font other programs have. DejaVu Sans comes with FlowFRET and is rarely installed."""
+    other = look.font == "DejaVu Sans" and "Arial" in fonts()
+    return replace(look, font="Arial") if other else look
+
+
+def figure_file(exp, f: DataFile, style: str | PlotSettings, xlim, ylim, figure=None, sides=tuple(SIDES),
+                **options):  # fmt: skip
+    """E_A and E_D of one file side by side, or one of them. Sizes and lines are in the settings
+    under "figure"."""
     import matplotlib
 
     look = figure or exp.settings.figure
-    with matplotlib.rc_context(_font(look.font)):
-        fig, axes = _grid(2, 1, look)
-        for ax, side in zip(axes, SIDES, strict=True):
+    with matplotlib.rc_context(font_settings(look.font)):
+        fig, axes = _grid(len(sides), 1, look)
+        for ax, side in zip(axes, sides, strict=True):
             draw(ax, exp, f, side, style, xlim, ylim, figure=look, **options)
         if look.names:
-            axes[0].set_title(short(exp.label(f), 60), fontsize=look.label_size, loc="left")
+            axes[0].set_title(
+                short(exp.label(f), 60 if len(sides) > 1 else 34), fontsize=look.label_size, loc="left"
+            )
     fig.font, fig.quality = look.font, look.dpi
     return fig
 
@@ -360,7 +376,7 @@ def figure_all(exp, files: Sequence[DataFile], side: str, style: str | PlotSetti
     look = figure or exp.settings.figure
     n = len(files)
     cols = n if n <= 3 else math.ceil(math.sqrt(n))
-    with matplotlib.rc_context(_font(look.font)):
+    with matplotlib.rc_context(font_settings(look.font)):
         title = f"{SIDES[side][1]} – {total or n} files" if look.names else ""
         fig, axes = _grid(cols, math.ceil(n / cols), look, title)
         for k, f in enumerate(files):
@@ -380,7 +396,7 @@ def pixels(fig, dpi: float) -> np.ndarray:
     """A figure as an RGBA picture, for the screen."""
     import matplotlib
 
-    with matplotlib.rc_context(_font(getattr(fig, "font", ""))):
+    with matplotlib.rc_context(font_settings(getattr(fig, "font", ""))):
         fig.set_dpi(dpi)
         fig.canvas.draw()
     return np.asarray(fig.canvas.buffer_rgba())
@@ -397,6 +413,6 @@ def save_figure(fig, path: str | Path) -> None:
 
     # Text stays editable in Illustrator and Inkscape
     with matplotlib.rc_context(
-        {"pdf.fonttype": 42, "svg.fonttype": "none"} | _font(getattr(fig, "font", ""))
+        {"pdf.fonttype": 42, "svg.fonttype": "none"} | font_settings(getattr(fig, "font", ""))
     ):
         fig.savefig(path, dpi=dpi, **options)

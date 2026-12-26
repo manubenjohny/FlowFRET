@@ -10,7 +10,7 @@ from itertools import groupby
 import numpy as np
 
 from .experiment import DataFile
-from .export import scientific, shared_start, short, thin_axes
+from .export import font_settings, scientific, shared_start, short, thin_axes
 from .samples import NO_GROUPS
 
 TITLES = {"kd": "$K_d$ (a.u.)", "ka": "$K_a$ (1/a.u.)"}
@@ -160,7 +160,17 @@ def label_limits(rows: Sequence[Value], layout: str) -> list[int]:
     return [i for i, r in enumerate(rows) if r.limit and (layout != LINE or many[r.group] == 1)]
 
 
-def figure(rows: Sequence[Value], what: str, bars: bool, log: bool, layout: str = APART):
+def figure(rows: Sequence[Value], what: str, bars: bool, log: bool, layout: str = APART, font: str = ""):
+    """The plot as a figure, in the font given or the standard one."""
+    import matplotlib
+
+    with matplotlib.rc_context(font_settings(font)):
+        fig = _figure(rows, what, bars, log, layout)
+    fig.font = font
+    return fig
+
+
+def _figure(rows: Sequence[Value], what: str, bars: bool, log: bool, layout: str):
     """Constructs from top to bottom. Limits are open triangles that point away from the known side."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure

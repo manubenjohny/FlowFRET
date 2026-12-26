@@ -48,6 +48,8 @@ for every construct. It is a rewrite of a MATLAB program and needs no MATLAB.
 - **PDF report** with gates, calibration, curves, results and settings in one document.
 - **Export** of figures (PDF, SVG, PNG, TIFF), result tables and the values of every cell. Size of the
   axes, lines, text, dots and colours are set beside a preview; cells are drawn at up to 1200 dpi.
+- **Figures for [Panelwise](https://github.com/manubenjohny/panelwise)**: drag finished plots from FlowFRET
+  onto the page of a figure there. Axes, fits and text stay vectors.
 - **Work is not lost.** Unsaved changes are copied every minute and offered again after
   a crash.
 - **Optional red channel** for experiments with a third protein: bleedthrough correction,

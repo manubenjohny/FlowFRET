@@ -103,5 +103,9 @@ the project.
 analysis into one document. Tables and single figures are in the same menu.
 **Figure** shows a preview where axes, lines, text and colours can be adjusted before the export.
 
+**To Panelwise…**, in the figure window and above the Kd plot, opens a small window with the finished
+plots. Drag them from there onto the page of a figure in Panelwise. **Copy** is for programs such as
+Word and PowerPoint.
+
 **Edit > Undo** takes back any step. Unsaved work is copied every minute and offered again if the
 program did not close properly.

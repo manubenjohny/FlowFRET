@@ -120,6 +120,11 @@ class ExportFigureDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addLayout(top, 1)
         box = button_box(self, "Export…")
+        self.send = False  # to another program instead of a file
+        self.send_button = box.addButton("To Panelwise…", QDialogButtonBox.ButtonRole.ActionRole)
+        self.send_button.setToolTip("Opens a small window with the plots, to drag into Panelwise. "
+                                    "EA and ED of a file are separate there")  # fmt: skip
+        self.send_button.clicked.connect(self._send)
         reset = box.addButton("Standard values", QDialogButtonBox.ButtonRole.ResetRole)
         reset.setToolTip("Axes of 4 × 3 cm, lines of 0.5 points, 1200 dpi; cells as on screen")
         reset.clicked.connect(self.reset)
@@ -348,6 +353,10 @@ class ExportFigureDialog(QDialog):
         text = f"Preview of the first {first} of {total}, enlarged."
         self.note.setText(text if total > len(files) else "Preview, enlarged.")
 
+    def _send(self) -> None:
+        self.send = True
+        self.accept()
+
     def accept(self) -> None:
         for e in self.edits:
             e._commit()
@@ -355,4 +364,5 @@ class ExportFigureDialog(QDialog):
             self.timer.stop()
             super().accept()
         else:
+            self.send = False
             QMessageBox.warning(self, "Export figure", "Each range needs the smaller number first.")

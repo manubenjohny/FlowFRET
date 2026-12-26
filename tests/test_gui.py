@@ -13,7 +13,7 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QPushButton, QTextBrowser
 
 import synth
-from flowfret.core import overview, pipeline, project, render, samples
+from flowfret.core import export, overview, pipeline, project, render, samples
 from flowfret.core.experiment import Cancelled
 from flowfret.core.fitting import NONE_NOTE, FitResult
 from flowfret.core.settings import FigureSettings, Settings
@@ -325,6 +325,39 @@ def test_figure_options(ready, monkeypatch, tmp_path):
 
     accept(monkeypatch, figure.ExportFigureDialog, back)
     ready.export_figure()
+
+
+def test_figures_for_panelwise(ready, monkeypatch):
+    def ask(d):
+        d.send = True
+
+    ready._picked(ready.study.constructs[:2])
+    accept(monkeypatch, figure.ExportFigureDialog, ask)
+    ready.export_figure()
+    window = ready.sending
+    names = [s.path.stem for s in window.tiles.sheets]
+    assert window.tiles.count() == 4 and [n[-3:] for n in names] == [" EA", " ED"] * 2
+    assert not window.parent() and not ready.unsaved
+    window.tiles.selectAll()
+    urls = window.tiles.files().urls()
+    assert [Path(u.toLocalFile()).stem for u in urls] == names
+    svg = Path(urls[0].toLocalFile()).read_text(encoding="utf-8")
+    assert "<text" in svg and svg.count("<image") == 1
+    if "Arial" in export.fonts():  # other programs do not have DejaVu Sans
+        assert "Arial" in svg and "font-family: 'DejaVu Sans'" not in svg
+    assert not window.copy_button.isEnabled()
+    window.tiles.setCurrentRow(1)
+    window.copy()
+    data = QApplication.clipboard().mimeData()
+    assert data.hasImage() and bytes(data.data("image/svg+xml")).startswith(b"<?xml")
+    QApplication.clipboard().clear()  # the clipboard of the test screen crashes when it outlives Python
+    assert "66 mm" in window.size_note.text()
+
+    ready.overview.fill(ready.study)
+    ready.overview.send.click()
+    assert not window.isVisible() and ready.sending.tiles.count() == 1
+    assert ready.sending.tiles.sheets[0].path.stem == "Kd plot"
+    ready.sending.close()
 
 
 def test_exports(ready, monkeypatch, tmp_path):
