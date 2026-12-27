@@ -49,7 +49,9 @@ for every construct. It is a rewrite of a MATLAB program and needs no MATLAB.
 - **Export** of figures (PDF, SVG, PNG, TIFF), result tables and the values of every cell. Size of the
   axes, lines, text, dots and colours are set beside a preview; cells are drawn at up to 1200 dpi.
 - **Figures for [Panelwise](https://github.com/manubenjohny/panelwise)**: drag finished plots from FlowFRET
-  onto the page of a figure there. Axes, fits and text stay vectors.
+  onto the page of a figure there, or copy and paste them. Axes, fits and text stay vectors. Send a plot
+  again after a change and Panelwise updates the panel it has, in its place and size. The Kd or Ka values
+  go along as a bar graph that Panelwise draws itself and keeps up to date in the same way.
 - **Kd or Ka values to paste** into Excel or Prism, with a column for every group.
 - **Work is not lost.** Unsaved changes are copied every minute and offered again after
   a crash.

@@ -13,7 +13,7 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QPushButton, QTextBrowser
 
 import synth
-from flowfret.core import export, overview, pipeline, project, render, samples
+from flowfret.core import export, link, overview, pipeline, project, render, samples
 from flowfret.core.experiment import Cancelled
 from flowfret.core.fitting import NONE_NOTE, FitResult
 from flowfret.core.settings import FigureSettings, Settings
@@ -343,6 +343,12 @@ def test_figures_for_panelwise(ready, monkeypatch):
     assert [Path(u.toLocalFile()).stem for u in urls] == names
     svg = Path(urls[0].toLocalFile()).read_text(encoding="utf-8")
     assert "<text" in svg and svg.count("<image") == 1
+    # Each plot says which it is, so that Panelwise updates the panel it has of it
+    first = ready.study.constructs[0]
+    tie = link.read(svg)
+    assert tie["key"] == f"{first.uid}/ea" and tie["kind"] == "plot" and tie["app"] == "FlowFRET"
+    assert tie["name"] == names[0] and tie["alt"].endswith(f"|{names[0]}")
+    assert svg.index("panelwise-link") < svg.index("<defs")
     if "Arial" in export.fonts():  # other programs do not have DejaVu Sans
         assert "Arial" in svg and "font-family: 'DejaVu Sans'" not in svg
     assert not window.copy_button.isEnabled()
@@ -350,13 +356,32 @@ def test_figures_for_panelwise(ready, monkeypatch):
     window.copy()
     data = QApplication.clipboard().mimeData()
     assert data.hasImage() and bytes(data.data("image/svg+xml")).startswith(b"<?xml")
+    assert link.read(bytes(data.data("image/svg+xml")).decode())["key"] == f"{first.uid}/ed"
     QApplication.clipboard().clear()  # the clipboard of the test screen crashes when it outlives Python
     assert "66 mm" in window.size_note.text()
 
+    known = [f for f in ready.study.constructs if f.fit.kd > 0 and not f.fit.undetected]
     ready.overview.fill(ready.study)
+    ready.overview.choose(known[:2])
     ready.overview.send.click()
-    assert not window.isVisible() and ready.sending.tiles.count() == 1
-    assert ready.sending.tiles.sheets[0].path.stem == "Kd plot"
+    sheets = ready.sending.tiles.sheets
+    assert not window.isVisible()
+    assert [s.path.stem for s in sheets] == ["Kd plot", "Kd values", "Kd values, selected"]
+    plot, values, part = (link.read(s.path.read_text(encoding="utf-8")) for s in sheets)
+    saved = ready.path.stem if ready.path else ""  # tells the plots of one analysis from another's
+    assert plot["key"] == f"overview/kd/{saved}" and plot["kind"] == "plot" and "table" not in plot
+    table = values["table"]
+    assert values["kind"] == "values" and values["key"] == f"values/kd/{saved}" == part["key"]
+    assert table["yTitle"] == "\U0001d612_{d} (a.u.)" and table["log"] is True
+    assert sum(len(c["values"]) for c in table["columns"]) == len(known)
+    assert table["leftOut"] == len(ready.study.constructs) - len(known)
+    # Only the two files chosen above
+    assert sum(len(c["values"]) for c in part["table"]["columns"]) == 2 < len(known)
+    assert part["table"]["title"] == "Kd values, selected"
+    assert part["table"]["part"] is True and table["part"] is False
+    assert "bar graph" in sheets[1].note and sheets[0].note == ""
+    ready.sending.tiles.setCurrentRow(1)
+    assert "bar graph" in ready.sending.size_note.text()
     ready.sending.close()
 
 

@@ -54,7 +54,8 @@ class Overview(QWidget):
         self.save = QPushButton("Save figure…")
         self.save.clicked.connect(self.save_asked)
         self.send = QPushButton("To Panelwise…")
-        self.send.setToolTip("Opens a small window with the plot, to drag into Panelwise")
+        self.send.setToolTip("Opens a small window with the plot, and with its values as a bar graph "
+                             "that Panelwise draws itself, to drag into Panelwise")  # fmt: skip
         self.send.clicked.connect(self.send_asked)
         self.copy_button = menu_button("Copy data", "A column for every group, to paste into Excel or Prism")
         copies = QMenu(self.copy_button)

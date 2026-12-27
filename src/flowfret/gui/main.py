@@ -48,6 +48,7 @@ from ..core import (
     checks,
     example,
     export,
+    link,
     overview,
     pipeline,
     project,
@@ -61,6 +62,7 @@ from ..core.fitting import FREE, NO_KD, FitError, FitResult
 from ..core.fret import FitRegion
 from ..core.gating import GateError, in_polygon
 from ..core.history import History
+from ..core.link import Link
 from ..core.naming import (
     ACCEPTOR,
     BACKGROUND,
@@ -1045,11 +1047,42 @@ class MainWindow(QMainWindow):
             self._export("Save figure", lambda _p: export.save_figure(self.overview.figure(), name) or [name])
 
     def send_overview(self) -> None:
+        """The plot as it is drawn here, and its values for a bar graph that Panelwise draws."""
+        view, what = self.overview, self.overview.what
+        chosen = [r for r in view.rows if r.file.uid in view.chosen]
+        parts = [(f"{what.capitalize()} values", view.rows)]
+        if 0 < len(chosen) < len(view.rows):
+            parts.append((f"{what.capitalize()} values, selected", chosen))
+
         def work(_progress):
-            fig = self.overview.figure(export.for_programs(FigureSettings()).font)
-            return [send.write(fig, send.new_folder(), f"{self.overview.what.capitalize()} plot")]
+            font, folder = export.for_programs(FigureSettings()).font, send.new_folder()
+            name = f"{what.capitalize()} plot"
+            key = f"{what}/{self._project()}"
+            out = [send.write(view.figure(font), folder, name, Link(f"overview/{key}", name))]
+            for title, rows in parts:
+                table = overview.table(rows, what, view.log_on)
+                n = sum(len(c["values"]) for c in table["columns"])
+                if not n:
+                    continue
+                fig = overview.figure(rows, what, True, view.log_on, view.packed, font)
+                note = (
+                    f"{title}: Panelwise draws a bar graph of its own from them, "
+                    f"{len(table['columns'])} {'bar' if len(table['columns']) == 1 else 'bars'} "
+                    f"with {n} {'value' if n == 1 else 'values'}."
+                )
+                if table["leftOut"]:
+                    note += f" {table['leftOut']} without a measured {what.capitalize()} left out."
+                # Some of the values only: Panelwise fills a graph that holds the same groups, never another
+                table |= {"title": title, "part": rows is not view.rows}
+                tie = Link(f"values/{key}", title, link.VALUES, table=table)
+                out.append(send.write(fig, folder, title, tie, note))
+            return out
 
         self._send(work)
+
+    def _project(self) -> str:
+        """Tells the plots of one saved analysis from those of another, in the links for Panelwise."""
+        return self.path.stem if self.path else ""
 
     def copy_overview(self, named: bool) -> None:
         """The values of the Kd plot, a column per group, to paste into a table."""
@@ -1879,13 +1912,16 @@ class MainWindow(QMainWindow):
         if what != "each":
             fig = export.figure_all(self.study, files, what, look, *limits, figure=figure,
                                     progress=lambda a, t: progress(0.8 * a, t))  # fmt: skip
-            return [send.write(fig, folder, f"{what.upper()} of {len(files)} files")]
+            name = f"{what.upper()} of {len(files)} files"
+            return [send.write(fig, folder, name, Link(f"all/{what}/{self._project()}", name))]
         out = []
         for k, f in enumerate(files):
             progress(k / len(files), f"Drawing {f.name}")
             for side in export.SIDES:
                 fig = export.figure_file(self.study, f, look, *limits, figure=figure, sides=(side,))
-                out.append(send.write(fig, folder, f"{f.name} {side.upper()}"))
+                name = f"{f.name} {side.upper()}"
+                tie = Link(f"{f.uid}/{side}", name, alt=f"{self.study.set_name(f)}|{name}")
+                out.append(send.write(fig, folder, name, tie))
         return out
 
     def export_report(self) -> None:

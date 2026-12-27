@@ -14,6 +14,8 @@ from .export import font_settings, scientific, shared_start, short, thin_axes
 from .samples import NO_GROUPS
 
 TITLES = {"kd": "$K_d$ (a.u.)", "ka": "$K_a$ (1/a.u.)"}
+# The same as Panelwise writes labels: an italic K, the subscript in braces
+PANELWISE_TITLES = {"kd": "\U0001d612_{d} (a.u.)", "ka": "\U0001d612_{a} (1/a.u.)"}
 COLOR, PALE = "#1f6cb8", "#bcd3ea"
 
 
@@ -86,6 +88,26 @@ def columns(rows: Sequence[Value], what: str) -> tuple[list[str], list[list[str]
     for r, t in zip(known, text, strict=True):
         parts[r.group].append(t)
     return list(parts), [list(row) for row in zip_longest(*parts.values(), fillvalue="")], out
+
+
+def table(rows: Sequence[Value], what: str, log: bool) -> dict:
+    """The measured values as Panelwise takes them for a bar graph of its own.
+
+    A column per group, or per file where there are no groups. Limits and files without a usable
+    Kd are left out, as in ``columns``; a group without any value keeps its empty column.
+    """
+    known = [r for r in rows if np.isfinite(r.value) and not r.limit]
+    grouped = any(r.group for r in rows)
+    parts: dict[str, list[float]] = {r.group or "Other": [] for r in rows} if grouped else {}
+    for r in known:
+        parts.setdefault((r.group or "Other") if grouped else r.name, []).append(float(f"{r.value:.6g}"))
+    return {
+        "title": f"{what.capitalize()} values",
+        "yTitle": PANELWISE_TITLES[what],
+        "log": bool(log),
+        "columns": [{"name": name, "values": v} for name, v in parts.items()],
+        "leftOut": len(rows) - len(known),
+    }
 
 
 def places(rows: Sequence[Value], layout: str = APART) -> tuple[np.ndarray, list, float]:

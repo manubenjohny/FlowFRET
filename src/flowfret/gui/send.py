@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..core import export
+from ..core import export, link
 
 TILE = QSize(190, 130)
 PICTURE_DPI = 300  # of the picture that programs take which cannot read SVG
@@ -35,6 +35,7 @@ class Sheet:
     path: Path
     pixels: np.ndarray
     width_mm: float
+    note: str = ""  # for the tile, where the figure is more than a drawing
 
     def image(self) -> QImage:
         img = np.ascontiguousarray(self.pixels)
@@ -47,15 +48,20 @@ def new_folder() -> Path:
     return Path(folders[-1].name)
 
 
-def write(fig, folder: Path, name: str) -> Sheet:
-    """Write a figure as SVG. The name is made usable for a file, and different from the others."""
+def write(fig, folder: Path, name: str, tie: link.Link | None = None, note: str = "") -> Sheet:
+    """Write a figure as SVG. The name is made usable for a file, and different from the others.
+
+    With ``tie`` the file says which plot it is, so that Panelwise updates the panel it has of it.
+    """
     safe = export.file_name(name)
     path, k = folder / f"{safe}.svg", 2
     while path.exists():
         path, k = folder / f"{safe} ({k}).svg", k + 1
     pixels = export.pixels(fig, PICTURE_DPI)
     export.save_figure(fig, path)
-    return Sheet(path, pixels.copy(), 25.4 * fig.get_size_inches()[0])
+    if tie is not None:
+        link.mark(path, tie)
+    return Sheet(path, pixels.copy(), 25.4 * fig.get_size_inches()[0], note)
 
 
 class Tiles(QListWidget):
@@ -73,7 +79,7 @@ class Tiles(QListWidget):
         self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         for s in sheets:
             it = QListWidgetItem(QIcon(QPixmap.fromImage(s.image())), s.path.stem)
-            it.setToolTip(f"{s.path.stem}\nFull size: {s.width_mm:.0f} mm wide")
+            it.setToolTip(s.note or f"{s.path.stem}\nFull size: {s.width_mm:.0f} mm wide")
             self.addItem(it)
         self.setCurrentRow(0)
 
@@ -105,14 +111,14 @@ class SendWindow(QDialog):
                          | Qt.WindowType.WindowCloseButtonHint)  # fmt: skip
         self.setWindowTitle("Figures for Panelwise")
         self.tiles = Tiles(sheets)
-        self.text = QLabel("Drag a figure onto the white page of a figure in Panelwise. "
-                           "Axes, fits and text stay sharp lines there.")  # fmt: skip
+        self.text = QLabel("Drag a figure onto the white page of a figure in Panelwise, or copy it and "
+                           "paste it there. Axes, fits and text stay sharp lines. After a change, "
+                           "send it again: Panelwise updates the panel it already has.")  # fmt: skip
         self.text.setWordWrap(True)
         self.size_note = QLabel(objectName="muted")
         self.size_note.setWordWrap(True)
         self.copy_button = QPushButton("Copy")
-        self.copy_button.setToolTip("As a picture and SVG, to paste into Word or PowerPoint. "
-                                    "Panelwise takes figures by dragging only")  # fmt: skip
+        self.copy_button.setToolTip("As a picture and SVG, to paste into Panelwise, Word or PowerPoint")
         self.copy_button.clicked.connect(self.copy)
         close = QPushButton("Close")
         close.clicked.connect(self.close)
@@ -135,6 +141,9 @@ class SendWindow(QDialog):
         now = self.tiles.chosen()
         self.copy_button.setEnabled(len(now) == 1)
         widths = sorted({round(s.width_mm) for s in now})
+        if len(now) == 1 and now[0].note:
+            self.size_note.setText(now[0].note)
+            return
         self.size_note.setText(
             f"Panelwise fits it to a panel. For the size set here, make the panel {widths[0]} mm wide."
             if len(widths) == 1 else ""

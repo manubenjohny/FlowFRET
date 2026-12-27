@@ -104,8 +104,12 @@ analysis into one document. Tables and single figures are in the same menu.
 **Figure** shows a preview where axes, lines, text and colours can be adjusted before the export.
 
 **To Panelwise…**, in the figure window and above the Kd plot, opens a small window with the finished
-plots. Drag them from there onto the page of a figure in Panelwise. **Copy** is for programs such as
-Word and PowerPoint.
+plots. Drag them from there onto the page of a figure in Panelwise, or use **Copy** and paste there;
+**Copy** is also for programs such as Word and PowerPoint. After changing a gate or a fit, send the
+plot again: Panelwise replaces the one it has and keeps its place, size and letter. Above the Kd plot
+the window also holds the **values**. Panelwise draws a bar graph of its own from them, with a bar
+for every group, and fills in new values when they are sent again. Select files first to get a
+second tile with only their values.
 
 **Copy data**, above the Kd plot, copies the values with a column for every group, as Excel and Prism
 expect them. In Prism paste into the first row; the names become the column titles. **Values
