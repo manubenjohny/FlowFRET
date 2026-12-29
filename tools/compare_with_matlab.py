@@ -3,7 +3,8 @@
 Usage: python tools/compare_with_matlab.py ref.json
 
 ``ref.json`` comes from tools/record_matlab_reference.m. Each step gets the
-inputs MATLAB used, so differences do not add up from one step to the next.
+inputs MATLAB used, so differences do not add up from one step to the next. Ends with an error if a
+difference is larger than allowed.
 """
 
 from __future__ import annotations
@@ -23,6 +24,11 @@ from flowfret.core.fret import Calibration
 from flowfret.core.settings import Settings
 
 worst: dict[str, float] = {}
+# Largest relative difference that still counts as the same result
+ALLOWED = {
+    "cells in gates": 0.0, "background": 1e-9, "RA1, RD1, RD2": 1e-6, "G, F": 1e-3, "spurious FRET": 1e-6,
+    "Kd, EAmax, EDmax": 1e-3, "95% intervals": 1e-3,
+}  # fmt: skip
 
 
 def check(group, label, got, want, show=True):
@@ -42,7 +48,7 @@ def cal_from(p):
     )  # fmt: skip
 
 
-def main(path: Path):
+def main(path: Path) -> int:
     ref = json.loads(path.read_text())
     s = Settings()
     s.mask.floor = ref["settings"]["Mask"]["GlobalFloor"]
@@ -78,10 +84,10 @@ def main(path: Path):
 
     exp.cal = cal_from(ref["final"])
     t_here = t_ref = 0.0
-    names = ("log_kd", "balanced_weights", "clean_cells")
     for r in ref["fit"]:
-        joint, *rest = map(bool, r["opt"])
-        o = replace(s.fit, kd_from="both" if joint else "ed", **dict(zip(names, rest, strict=True)))
+        joint, log_kd, balanced, clean = map(bool, r["opt"])
+        o = replace(s.fit, kd_from="both" if joint else "ed", log_kd=log_kd, clean_cells=clean,
+                    weights="balanced" if balanced else "density")  # fmt: skip
         f = exp.constructs[r["i"] - 1]
         t = time.perf_counter()
         got = fit_cells(exp.cells(f), r["mode"], o)
@@ -92,8 +98,9 @@ def main(path: Path):
         check("95% intervals", tag + " CI", got.ci.ravel(), ci.ravel(), show=False)
     print(f"\nfits: {t_here:.1f} s here, {t_ref:.1f} s in MATLAB\n\nlargest relative difference")
     for k, v in worst.items():
-        print(f"  {k:20s} {v:.1e}")
+        print(f"  {k:20s} {v:.1e}  {'ok' if v <= ALLOWED[k] else f'TOO LARGE, allowed {ALLOWED[k]:.0e}'}")
+    return int(any(not v <= ALLOWED[k] for k, v in worst.items()))
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    sys.exit(main(Path(sys.argv[1])))

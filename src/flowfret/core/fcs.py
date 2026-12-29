@@ -29,6 +29,9 @@ class Channel:
     bits: int
     range: float
     voltage: str
+    gain: str = ""
+    laser: str = ""  # $PnL, the excitation wavelength
+    filter: str = ""  # $PnF
 
 
 @dataclass
@@ -184,7 +187,8 @@ def open_fcs(path: str | Path) -> FCSFile:
         except ValueError:
             rng = 0.0
         name = text.get(f"$P{i}N", f"P{i}")
-        channels.append(Channel(i - 1, name, text.get(f"$P{i}S", ""), bits, rng, text.get(f"$P{i}V", "")))
+        more = (text.get(f"$P{i}{k}", "") for k in "VGLF")
+        channels.append(Channel(i - 1, name, text.get(f"$P{i}S", ""), bits, rng, *more))
         k = text.get(f"$P{i}DATATYPE", kind).upper()  # per-channel type: FCS 3.2
         if k == "F":
             dtypes.append(np.dtype(endian + "f4"))
@@ -219,25 +223,79 @@ def clean_name(name: str) -> str:
     return re.sub(r"[-:,/#$&*><|~@! ]", "", name).lower()
 
 
+def measure(name: str) -> str:
+    """A, H or W for the area, height or width of the pulse; "" if the name does not say."""
+    m = re.search(r"(?:^|[^a-z0-9])(area|height|width|a|h|w)[)\]]*$", name.strip(), re.I)
+    return m[1][0].upper() if m else ""
+
+
 def map_channels(
     channels: Sequence[Channel], tokens: dict[str, list[str]], explicit: dict[str, str]
 ) -> dict[str, int]:
     """Find which channel plays each role (CFP, FSCA, ...). Absent roles are left out.
 
-    An exact name wins, then the first detector name holding a token, then the
-    first stain label holding one.
+    An exact name wins ("" = not used), then the first detector name holding a token, then the
+    first stain label holding one. The area of a pulse is preferred to its height and width.
+    What is still missing is worked out from the laser and filter, see ``guess``.
     """
     found: dict[str, int] = {}
     for role, toks in tokens.items():
         want = explicit.get(role)
+        if want == "":
+            continue
         hit = next((c.index for c in channels if want and c.name == want), None)
         low = [t.lower() for t in toks if t]
         for attr in ("name", "label"):
             if hit is None:
-                hit = next(
-                    (c.index for c in channels if any(t in clean_name(getattr(c, attr)) for t in low)),
-                    None,
-                )
+                hits = [c for c in channels if any(t in clean_name(getattr(c, attr)) for t in low)]
+                hits.sort(key=lambda c: measure(c.name) in ("H", "W"))  # keeps the order otherwise
+                hit = hits[0].index if hits else None
         if hit is not None:
             found[role] = hit
+    for role in tokens:
+        if role not in found and explicit.get(role) != "":
+            hit = guess(channels, role, {i for r, i in found.items() if r in LIGHT})
+            if hit is not None:
+                found[role] = hit
     return found
+
+
+# Laser and centre of the emission filter in nm that suit each role
+LIGHT = {"CFP": (405, 450), "YFP": (488, 530), "FRET": (405, 525)}
+SCATTER = {"FSC": ("fs", "forward"), "SSC": ("ss", "sidesc")}
+
+
+def guess(channels: Sequence[Channel], role: str, taken: set[int]) -> int | None:
+    """The channel that fits a role by its own description, whatever the cytometer calls it."""
+    if role[:3] in SCATTER and role[3:] in ("A", "H", "W"):
+        fits = (c for c in channels if clean_name(c.name).startswith(SCATTER[role[:3]]))
+        return next((c.index for c in fits if measure(c.name) == role[3:]), None)
+    if role not in LIGHT:
+        return None
+    free = [c for c in channels if c.index not in taken and measure(c.name) not in ("H", "W")]
+    for c in free:  # channels named by hand after the protein or the role
+        for text in (clean_name(c.name), clean_name(c.label)):
+            if role.lower() in text and (role == "FRET" or "fret" not in text):
+                return c.index
+    laser, middle = LIGHT[role]
+    near = []
+    for c in free:
+        light, filt = optics(c)
+        if light and filt and abs(light - laser) <= 15 and abs(filt - middle) <= 20:
+            near.append((abs(filt - middle), c.index))
+    return min(near)[1] if near else None
+
+
+def optics(c: Channel) -> tuple[int, int]:
+    """Laser line and filter centre of a detector in nm, 0 where nothing tells."""
+    numbers = [int(n) for n in re.findall(r"(?<!\d)\d{3}(?!\d)", c.name)]
+    lasers = re.findall(r"(?<!\d)\d{3}(?!\d)", c.laser)
+    letter = re.match(r"(V|B)[ _-]?(?=\d{3})", c.name.strip(), re.I)
+    if lasers:
+        laser = int(lasers[0])
+    elif letter:
+        laser = {"V": 405, "B": 488}[letter[1].upper()]
+    else:
+        laser = numbers[0] if len(numbers) > 1 else 0
+    filters = re.findall(r"(?<!\d)\d{3}(?!\d)", c.filter) or [n for n in numbers if n != laser]
+    return laser, int(filters[0]) if filters else 0

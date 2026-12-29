@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 import numpy as np
@@ -22,12 +23,13 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )  # fmt: skip
 
-from ..core import calibration
+from ..core import calibration, pipeline
 from ..core.experiment import DataFile, Experiment
 from ..core.gating import in_polygon
 from ..core.naming import CATEGORIES, CONSTRUCTS, RED_ONLY
 from ..core.stats import prctile
 from ..core.study import Study
+from .channels import ChannelDialog, ChannelLine
 from .forms import NumberEdit, button_box, read_only
 from .plots import GRAY, Cloud, CloudPlot, ink, pretty, robust_limits, series
 
@@ -86,7 +88,36 @@ class LoadDialog(QDialog):
             self.table.setColumnWidth(c, width)
         self.table.setColumnHidden(4, not many)
         lay.addWidget(self.table)
+        self.study = study
+        self.channel_choices: dict[str, dict[str, str]] = {}
+        self.channels = ChannelLine(self.choose_channels)
+        lay.addWidget(self.channels)
         lay.addWidget(button_box(self, "Load"))
+        self._look()
+
+    def _look(self) -> None:
+        """What the files that will be loaded say about their channels."""
+        ticked = [path for r, (_, path, *_rest) in enumerate(self.rows)
+                  if self.table.item(r, 0).checkState() == Qt.CheckState.Checked
+                  and path.suffix.lower() == ".fcs"]  # fmt: skip
+        settings = copy.deepcopy(self.study.settings)
+        settings.channels.by_cytometer |= self.channel_choices
+        self.kinds = pipeline.cytometers(ticked, settings)
+        self.channels.show_kinds(self.kinds)
+
+    def choose_channels(self) -> bool:
+        d = ChannelDialog(self.kinds, self.study.settings.channels, self)
+        if not d.exec():
+            return False
+        self.channel_choices |= d.choices()
+        self._look()
+        return True
+
+    def accept(self) -> None:
+        self._look()
+        if any(k.missing for k in self.kinds) and not self.choose_channels():
+            return
+        super().accept()
 
     def selected(self) -> list[tuple[Experiment | None, str, list[tuple[Path, str]]]]:
         """(data set or None for a new one, name, files with categories) per folder."""

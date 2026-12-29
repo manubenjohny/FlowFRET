@@ -9,6 +9,7 @@ to the interval of the fit as independent errors.
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -18,6 +19,7 @@ from .experiment import STEPS, Experiment, Progress, no_progress, parallel
 from .fitting import FitError, fit_cells
 from .fret import Calibration
 from .naming import ACCEPTOR, BACKGROUND, DIMERS, DONOR, SPURIOUS
+from .settings import FitSettings
 
 RATIOS = ("ra1", "rd1", "g", "f")
 SHIFTS = ("bg_cfp", "bg_yfp", "bg_fret", "rd2", "ea_slope", "ed_slope")
@@ -114,19 +116,26 @@ def _held(value: float, side: str, old: Calibration, new: Calibration) -> float:
 
 def total_range(exp: Experiment, f, others: list[Variant]) -> None:
     """Fill in ``kd_total`` and ``ka_total`` of a fitted file."""
-    r, s = f.fit, exp.settings.fit
+    r = f.fit
+    # The changes must come from the calibration alone, not from settings chosen since the fit
+    used = r.record.get("fit_settings")
+    s = FitSettings.from_saved(used) if used else exp.settings.fit
+    settings = replace(exp.settings, fit=s)
     weak = r.weak
     if not (r.kd > 0 and r.quality) or not others:
+        return
+    if not np.isfinite(r.ka_ci if weak else r.ci[0]).all():
+        exp.say(f"Warning: {f.name}: the fit gives no range of Kd, so the calibration error cannot be added")
         return
     given = r.record.get("given_EAmax", 0) or r.mode != "Free Fit" or weak
     changes: dict[str, float] = {}
     for v in others:
         e = _twin(exp)
-        e.cal = v.cal
+        e.cal, e.settings = v.cal, settings
         held = [_held(m, side, exp.cal, v.cal) for m, side in ((r.ea_max, "ea"), (r.ed_max, "ed"))]
         mode = "Kd Only" if weak else r.mode
         try:
-            n = fit_cells(e.cells(f, limit=s.max_cells), mode, s, 0.0 if weak else r.kd,
+            n = fit_cells(e.fit_cells(f, s.max_cells), mode, s, 0.0 if weak else r.kd,
                           *(held if given else (r.ea_max, r.ed_max)), r.n, tuple(held), False)  # fmt: skip
         except (FitError, ValueError, np.linalg.LinAlgError):
             continue
@@ -143,11 +152,12 @@ def total_range(exp: Experiment, f, others: list[Variant]) -> None:
         cell = (r.ka_ci[1] - r.ka_ci[0]) / 2 / Z
         half = Z * np.sqrt(cell**2 + sum(changes.values()))
         r.ka_total = np.array([r.ka - half, r.ka + half])
-        r.kd_total = np.array([1 / r.ka_total[1], 1 / r.ka_total[0] if r.ka_total[0] > 0 else np.nan])
+        r.note = re.sub(r": Kd is above [\d,.]+", "", r.note)  # the limit without the calibration
+        r.kd_total = np.array([1 / v if v > 0 else np.nan for v in r.ka_total[::-1]])
     else:
         lo, hi = r.ci[0]
         cell = (np.log(hi / lo) / 2 if lo > 0 else (hi - lo) / 2 / r.kd) / Z
-        half = Z * np.sqrt((cell if np.isfinite(cell) else 0.0) ** 2 + sum(changes.values()))
+        half = Z * np.sqrt(cell**2 + sum(changes.values()))
         r.kd_total = r.kd * np.exp([-half, half])
         r.ka_total = 1 / r.kd_total[::-1]
     whole = cell**2 + sum(changes.values())

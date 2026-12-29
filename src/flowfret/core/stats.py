@@ -172,11 +172,15 @@ def _marquardt(model: Model, y, beta, w=None, max_iter=200):
     return beta
 
 
-def nlinfit(model: Model, y: np.ndarray, beta0, weight: str | None = None):
+def nlinfit(model: Model, y: np.ndarray, beta0, weight: str | None = None, curves: int = 0):
     """Least-squares or robust fit; returns (beta, 95% confidence intervals).
 
     With ``weight`` set, residuals are reweighted until the estimate settles,
     as MATLAB ``nlinfit`` does with a robust weight function.
+
+    The intervals of MATLAB assume the same scatter for all points and independent points. With
+    ``curves`` they follow from the scatter found instead; ``y`` then holds that many values of
+    each cell, one curve after the other, and the values of a cell may be correlated.
     """
     beta = np.atleast_1d(np.asarray(beta0, float)).copy()
     n, p = y.size, beta.size
@@ -185,6 +189,8 @@ def nlinfit(model: Model, y: np.ndarray, beta0, weight: str | None = None):
     r = y - f
     ols = np.sqrt(float(r @ r) / max(n - p, 1))
     if weight is None:
+        if curves:
+            return beta, _found_intervals(beta, jac, r, np.ones(n), curves)
         return beta, _intervals(beta, jac, ols, n - p)
 
     fun, tune = WEIGHTS[weight]
@@ -201,6 +207,11 @@ def nlinfit(model: Model, y: np.ndarray, beta0, weight: str | None = None):
         r = y - f
         if np.all(np.abs(beta - old) < 1e-8 * np.maximum(np.abs(beta), np.abs(old))):
             break
+    if curves:
+        st, d = max(mad_sigma(r * adj, p) * tune, np.finfo(float).tiny), 1e-4
+        u = r * adj / st
+        slope = ((u + d) * fun(u + d) - (u - d) * fun(u - d)) / (2 * d)
+        return beta, _found_intervals(beta, jac, r * adj * fun(u), slope, curves)
     s = _robust_sigma(fun, r * adj, p, mad_sigma(r * adj, p), tune, h)
     s = max(s, np.sqrt((ols**2 * p**2 + s**2 * n) / (p**2 + n)))
     return beta, _intervals(beta, jac, s, n - p)
@@ -225,6 +236,20 @@ def _robust_sigma(fun, r, p, s, tune, h):
     m1 = slope.mean()
     m2 = float(((1 - h) * psi**2).sum() / (r.size - p))
     return float((1 + p / r.size * (1 - m1) / m1) * np.sqrt(m2) * st / m1)
+
+
+def _found_intervals(beta, jac, psi, slope, curves: int):
+    """95% intervals of an M-estimate from the influence of the single cells (sandwich formula)."""
+    p, cells = beta.size, len(jac) // curves
+    pull = (jac * psi[:, None]).reshape(curves, cells, p).sum(axis=0)
+    try:
+        inv = np.linalg.inv(jac.T @ (jac * slope[:, None]))
+    except np.linalg.LinAlgError:
+        return np.full((p, 2), np.nan)
+    dof = max(cells - p, 1)
+    var = np.diag(inv @ (pull.T @ pull) @ inv.T) * cells / dof
+    half = special.stdtrit(dof, 0.975) * np.sqrt(var)
+    return np.column_stack([beta - half, beta + half])
 
 
 def _intervals(beta, jac, sigma, dof):

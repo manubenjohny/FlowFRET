@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: If you use FlowFRET, please cite it as below.
+title: FlowFRET
+type: software
+abstract: Binding affinities from flow-cytometric FRET, from FCS files to fitted curves.
+authors:
+  - family-names: Ben-Johny
+    given-names: Manu
+repository-code: https://github.com/manubenjohny/FlowFRET
+license: MIT

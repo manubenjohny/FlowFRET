@@ -71,13 +71,14 @@ def _run(a) -> int:
 
 
 def _info(a) -> int:
-    from .core.fcs import map_channels, open_fcs
+    from .core.fcs import open_fcs
     from .core.settings import Settings
+    from .core.store import channel_roles
 
     s = Settings.load(a.settings)
     for path in a.files:
         f = open_fcs(path)
-        roles = map_channels(f.channels, s.channels.tokens, s.channels.explicit)
+        roles = channel_roles(f, s)
         by_index: dict[int, list[str]] = {}
         for role, k in roles.items():
             by_index.setdefault(k, []).append(role)

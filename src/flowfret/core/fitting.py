@@ -57,14 +57,26 @@ class FitResult:
     @property
     def undetected(self) -> bool:
         """Binding cannot be told from none: Ka has an upper limit and Kd a lower one."""
-        return self.weak and not self.ka_ci[0] > 0
+        return self.weak and not self.ka_range[0] > 0
 
     @property
     def kd_above(self) -> float:
         """What Kd must exceed without detectable binding. NaN if the FRET lies below zero:
         then not even a limit is known."""
-        end = float(self.ci[0][0]) if self.undetected and self.kd else np.nan
+        lo = self.kd_total[0] if self.has_total else self.ci[0][0]
+        end = float(lo) if self.undetected and self.kd else np.nan
         return end if np.isfinite(end) and end > 0 else np.nan
+
+    @property
+    def has_total(self) -> bool:
+        """The error of the calibration was added to the range."""
+        return bool(np.isfinite(self.kd_total[0]) or np.isfinite(self.ka_total).all())
+
+    @property
+    def ka_range(self) -> tuple[float, float]:
+        """95% range of Ka, with the error of the calibration once that was added."""
+        lo, hi = self.ka_total if np.isfinite(self.ka_total).all() else self.ka_ci
+        return float(lo), float(hi)
 
     def kd_text(self, number: Callable[[float], str]) -> str:
         """Kd as lists show it: 7,997 or > 150,000 or no Kd; empty before the fit."""
@@ -83,7 +95,7 @@ class FitResult:
     def kd_range(self) -> tuple[float, float]:
         """95% range of Kd, with the error of the calibration once that was added.
         NaN if it is unknown or, without detectable binding, has no upper end."""
-        lo, hi = self.kd_total if np.isfinite(self.kd_total[0]) else self.ci[0]
+        lo, hi = self.kd_total if self.has_total else self.ci[0]
         if self.undetected or not (np.isfinite([lo, hi]).all() and hi > lo):
             return np.nan, np.nan
         return max(float(lo), 0.0), float(hi)
@@ -92,21 +104,25 @@ class FitResult:
 def options_label(o: FitSettings) -> str:
     names = {
         "log_kd": "log Kd",
-        "balanced_weights": "balanced weights",
         "clean_cells": "clean cells",
     }
     on = [] if o.kd_from == "ed" else [KD_FROM[o.kd_from]]
     on += [v for k, v in names.items() if getattr(o, k)]
+    if o.weights != "density":
+        on.append(f"{o.weights} weights")
     if o.model != "1:1":
         on.append(f"model {o.model}")
     return ", ".join(on) or "classic"
 
 
 def fit_mask(c: Cells, o: FitSettings) -> np.ndarray:
-    if not o.clean_cells:
-        return c.ed > 0
-    inside = lambda e: (e > o.e_min) & (e < o.e_max)  # noqa: E731
-    return (c.nd > 0) & (c.na > 0) & inside(c.ea) & inside(c.ed)
+    """Cells that are fitted. Without FRET, noise puts half of the cells below zero. Leaving out only
+    those would look like binding, so weights by brightness come with every cell."""
+    ok = (c.nd > 0) & (c.na > 0) & np.isfinite(c.ea) & np.isfinite(c.ed)
+    if o.clean_cells:
+        inside = lambda e: (e > o.e_min) & (e < o.e_max)  # noqa: E731
+        return ok & inside(c.ea) & inside(c.ed)
+    return ok if o.weights == "brightness" else ok & (c.ed > 0)  # as in the MATLAB program
 
 
 def start_emax(ea: np.ndarray, ed: np.ndarray, o: FitSettings) -> float:
@@ -187,7 +203,10 @@ class _Problem:
         self.nd, self.na, self.ea, self.ed = c.nd, c.na, c.ea, c.ed
         self.n, self.model, self.log = n, MODELS.get(o.model, MODELS["1:1"]), o.log_kd
         ld = safe_log10(c.nd)
-        if o.balanced_weights:
+        self.found = o.weights == "brightness"  # intervals from the scatter found, not as in MATLAB
+        if self.found:
+            self.wd, self.wa = precision_weights(c.nd, c.ed), precision_weights(c.na, c.ea)
+        elif o.weights == "balanced":
             self.wd = balanced_weights(safe_log10(c.na), c.ed, o.density_bins)
             self.wa = balanced_weights(ld, c.ea, o.density_bins)
         else:
@@ -221,7 +240,7 @@ class _Problem:
             return sw * e * f, np.column_stack(cols)
 
         start = [self.to_par(kd)] + ([emax] if free_emax else [])
-        b, c = nlinfit(model, sw * e_seen, start, weight)
+        b, c = nlinfit(model, sw * e_seen, start, weight, int(self.found))
         ci[0] = np.sort(10.0 ** c[0]) if self.log else c[0]
         if free_emax:
             ci[2 - k] = c[1]
@@ -262,7 +281,8 @@ class _Problem:
             return (np.concatenate([root[i] * top[i] * f[i] for i in used]),
                     np.concatenate([root[i] * top[i] * g[i] / size for i in used])[:, None])  # fmt: skip
 
-        b, c = nlinfit(model, np.concatenate([root[i] * seen[i] for i in used]), [0.1], "bisquare")
+        y = np.concatenate([root[i] * seen[i] for i in used])
+        b, c = nlinfit(model, y, [0.1], "bisquare", len(used) * self.found)
         return float(b[0]) / size, c[0] / size
 
     def occupancy(self, ka: float) -> float:
@@ -280,7 +300,7 @@ class _Problem:
         sw = np.sqrt(w)
         x = (sw * f)[:, None]
         slope = float(x[:, 0] @ (sw * y) / (x[:, 0] @ x[:, 0]))
-        b, c = nlinfit(lambda b: (x[:, 0] * b[0], x), sw * y, [slope])
+        b, c = nlinfit(lambda b: (x[:, 0] * b[0], x), sw * y, [slope], None, int(self.found))
         return float(b[0]), c[0]
 
     def scan(self, kd, ea, ed, free):
@@ -330,7 +350,8 @@ class _Problem:
             return np.concatenate([sd * pd * fd, sa * pa * fa]), np.column_stack(cols)
 
         y = np.concatenate([sd * self.ed, sa * self.ea])
-        b, c = nlinfit(model, y, [self.to_par(kd)] + ([ea, ed] if free else []), "bisquare")
+        start = [self.to_par(kd)] + ([ea, ed] if free else [])
+        b, c = nlinfit(model, y, start, "bisquare", 2 * self.found)
         ci[: len(b)] = c
         if self.log:
             ci[0] = np.sort(10.0 ** c[0])
@@ -358,12 +379,12 @@ def fit_cells(
     if mode not in MODES:
         raise ValueError(f"unknown fit mode {mode!r}")
     c = cells.take(fit_mask(cells, o))
-    if len(c) < 5:
+    positive = int(((cells.nd > 0) & (cells.na > 0)).sum())
+    if len(c) < 5 and positive >= min(5, len(cells)):
         raise FitError(f"only {len(c)} cells to fit")
-    positive = int(((c.nd > 0) & (c.na > 0)).sum())
-    if positive < 5:
+    if len(c) < 5:
         raise FitError(
-            f"only {positive} of {len(c)} cells have positive concentrations. E_D is above 1, "
+            f"only {positive} of {len(cells)} cells have positive concentrations. E_D is above 1, "
             "which points to the calibration: check RD1, G, F and the spurious FRET step"
         )
     kd = kd if kd > 0 else o.default_kd

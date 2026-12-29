@@ -9,14 +9,15 @@ from pathlib import Path
 import numpy as np
 
 from .. import __version__
-from . import calibration, naming, samples
+from . import calibration, naming, samples, store
 from .experiment import STEP_CATEGORY, DataFile, Experiment, Progress, no_progress, parallel
-from .fcs import open_fcs
+from .fcs import FCSError, open_fcs
 from .fitting import FREE, KD_ONLY, NO_KD, TOGETHER, FitError, FitResult, fit_cells
 from .fret import RED_FIELDS
 from .gating import GateError, auto_gate, consensus_gates
 from .naming import CONSTRUCTS, RED_ONLY
 from .plateaus import add_error, shared_plateaus
+from .settings import REQUIRED, Settings
 from .study import Study
 
 
@@ -50,6 +51,11 @@ def load(exp: Experiment, items, progress: Progress = no_progress):
     if any(f.category == CONSTRUCTS for f in new):
         exp.sort(CONSTRUCTS, exp.settings.autoload.sort_mode)
     exp.say(f"Loaded {len(new)} files, {sum(f.n_events for f in new):,} events")
+    for names in dict.fromkeys(tuple(f.events.names.get(r, "") for r in REQUIRED) for f in new):
+        exp.say("Channels: " + ", ".join(f"{r} = {n}" for r, n in zip(REQUIRED, names, strict=True) if n))
+    if new and not exp.limits_manual:
+        top = exp.limits
+        exp.say(f"Upper limits: CFP {top.cfp_max:,.0f}, YFP {top.yfp_max:,.0f}, FRET {top.fret_max:,.0f}")
     return new
 
 
@@ -153,6 +159,7 @@ def _record(exp: Experiment, f, plateaus, kd: float) -> dict:
         "fit_settings": asdict(exp.settings.fit),
         "calibration": asdict(exp.cal),
         "limits": exp.limits_for(f).to_dict(),
+        "dim_cutoff": exp.dim_cutoff(),
         "fit_region": f.region.ea is not None or f.region.ed is not None,
     }
 
@@ -177,7 +184,10 @@ def fit_file(
     ea, ed = held if held is not None else (old.ea_max, old.ed_max)
     limit = exp.settings.fit.max_cells
     total = exp.n_cells(f)
-    f.fit = fit_cells(exp.cells(f, limit=limit), mode, exp.settings.fit, start, ea, ed, old.n, typical)
+    cells, least = exp.fit_cells(f, limit), exp.dim_cutoff()
+    if least and len(cells) and min(cells.nd.min(), cells.na.min()) <= least:
+        exp.say(f"Warning: {f.name}: few cells are above the brightness cutoff, so dim ones were used, too")
+    f.fit = fit_cells(cells, mode, exp.settings.fit, start, ea, ed, old.n, typical)
     if total > limit:
         f.fit.options += f", even sample of {total:,} cells"
     f.fit_signature = exp.signature(f)
@@ -284,6 +294,62 @@ def channel_names(study: Study | Experiment) -> list[str]:
     return []
 
 
+@dataclass
+class Cytometer:
+    """Files with the same channels from one cytometer, and what each channel is used for."""
+
+    name: str  # $CYT, may be empty
+    channels: list  # of the first file
+    roles: dict[str, str]  # role -> channel name
+    files: list[Path]
+
+    @property
+    def missing(self) -> list[str]:
+        return [r for r in REQUIRED if not self.roles.get(r)]
+
+
+def cytometers(paths, settings: Settings, used: dict[Path, dict] | None = None) -> list[Cytometer]:
+    """The kinds of files among ``paths``. ``used`` holds the channels of files that are loaded."""
+    kinds: dict[tuple, Cytometer] = {}
+    for p in paths:
+        try:
+            f = open_fcs(p)
+        except (FCSError, OSError):
+            continue  # loading it will say why
+        cyt = f.text.get("$CYT", "")
+        now = (used or {}).get(p)
+        key = (cyt, tuple(c.name for c in f.channels), tuple(sorted(now.items())) if now else ())
+        if key not in kinds:
+            names = now or {r: f.channels[i].name for r, i in store.channel_roles(f, settings).items()}
+            kinds[key] = Cytometer(cyt, f.channels, names, [])
+        kinds[key].files.append(p)
+    return list(kinds.values())
+
+
+def read_again(study: Study | Experiment, files, progress: Progress = no_progress) -> int:
+    """Read loaded files with the channels chosen now. Returns how many were read."""
+    files = [f for f in files if f.events and not f.events.pregated and f.path.is_file()]
+    first = {str(f.path): f for f in reversed(files)}
+    n = 0
+    for i, res in parallel(lambda f: study.owner(f).read(f.path), list(first.values()), progress, "Reading"):
+        base = list(first.values())[i]
+        if isinstance(res, Exception):
+            study.say(f"Warning: {base.name}: {res}")
+            continue
+        for f in files:
+            if f.path == base.path and f.n_events == res.n and f.events.names != res.names:
+                e = study.owner(f)
+                f.events = res
+                e.apply_gates(f)
+                e.touch(f.category)
+                f.fit_signature = f.fit_signature and "other channels"  # marks the fit as outdated
+                n += 1
+    for e in study.sets:
+        if not e.limits_manual:
+            e.reset_limits()
+    return n
+
+
 def set_red_channel(study: Study | Experiment, name: str, progress: Progress = no_progress) -> int:
     """Use a channel as the red one, or none for "". Returns how many files have it."""
     ch = study.settings.channels
@@ -293,13 +359,17 @@ def set_red_channel(study: Study | Experiment, name: str, progress: Progress = n
         ch.tokens["RED"], ch.explicit["RED"] = [], name
     files = [f for f in study.all_files() if f.events and not f.events.pregated and f.path.is_file()]
     first = {str(f.path): f for f in reversed(files)}
-    for i, res in parallel(lambda f: study.owner(f).read(f.path), list(first.values()), progress, "Reading"):
+    keep = lambda f: {r: n for r, n in f.events.names.items() if r != "RED"}  # noqa: E731
+    job = lambda f: study.owner(f).read(f.path, keep(f))  # noqa: E731
+    for i, res in parallel(job, list(first.values()), progress, "Reading"):
         base = list(first.values())[i]
         if isinstance(res, Exception):
             study.say(f"Warning: {base.name}: {res}")
             continue
         for f in files:
             if f.path == base.path and f.n_events == res.n:
+                if store.exchanged(f.events.prints, res):
+                    study.owner(f).file_exchanged(f)
                 f.events = res
     for e in study.sets:
         if e.status["background"] == "done":
@@ -357,7 +427,7 @@ def fit_input(exp: Study | Experiment, files, progress: Progress = no_progress) 
     """Cells of several files as a fit sees them, and how far they reach."""
     limit = exp.settings.fit.max_cells
     out = [None] * len(files)
-    for i, c in parallel(lambda f: exp.cells(f, limit=limit), files, progress, "Reading"):
+    for i, c in parallel(lambda f: exp.owner(f).fit_cells(f, limit), files, progress, "Reading"):
         if isinstance(c, Exception):
             raise c
         out[i] = c

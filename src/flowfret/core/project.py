@@ -14,12 +14,13 @@ disk cannot damage an existing project, and it is never kept open.
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 import os
 import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import h5py
@@ -31,8 +32,8 @@ from .experiment import STEPS, DataFile, Experiment, Progress, no_progress, para
 from .fitting import FitResult
 from .fret import Calibration, FitRegion, MaskLimits
 from .naming import CATEGORIES, CONSTRUCTS
-from .settings import Settings, cache_dir, merge_into
-from .store import Events
+from .settings import FitSettings, Settings, cache_dir, merge_into
+from .store import Events, exchanged
 from .study import Study
 
 FORMAT, VERSION = "FlowFRET project", 2
@@ -67,6 +68,8 @@ def _file_state(f: DataFile, folder: Path) -> dict:
         "relative": rel,
         "category": f.category,
         "n_events": f.n_events,
+        "channels": dict(f.events.names) if f.events else f.channels,
+        "fingerprints": f.events.prints if f.events else f.prints,
         "gates": [_poly(g) for g in f.gates],
         "region": {"ea": _poly(f.region.ea), "ed": _poly(f.region.ed)},
         "fit": fit,
@@ -90,6 +93,41 @@ def _set_state(exp: Experiment, folder: Path) -> dict:
     }
 
 
+@dataclass
+class Draft:
+    """All a project file needs, detached from the analysis, which may go on changing."""
+
+    path: Path
+    state: str
+    header: list[str]
+    rows: list[list]
+    keep: list[DataFile]  # files whose events are stored
+    recovery_of: Path | None = None
+
+
+def draft(study: Study | Experiment, path: str | Path, embed=False, recovery_of: Path | None = None) -> Draft:
+    from .export import summary
+
+    path = Path(path).with_suffix(".ffproj").absolute()
+    state = {
+        "app_version": __version__,
+        "settings": study.settings.to_dict(),
+        "log": getattr(study, "log", []),
+        "recovery_of": str(recovery_of or ""),
+        "sets": [_set_state(e, path.parent) for e in study.sets],
+        "order": {
+            "by": list(getattr(study, "by", ())),
+            "hand": getattr(study, "hand", []),
+            "group": getattr(study, "group", ""),
+        },
+    }
+    whole = {id(f.events) for f in study.all_files() if not f.red_range}  # red levels share the events
+    keep = [copy.copy(f) for f in study.all_files() if f.events and (embed or not f.path.exists())
+            and not (f.red_range and id(f.events) in whole)]  # fmt: skip
+    header, rows = summary(study, study.constructs)
+    return Draft(path, json.dumps(state, allow_nan=False), header, rows, keep, recovery_of)
+
+
 def save(
     exp: Study | Experiment, path: str | Path, embed: bool = False, progress: Progress = no_progress,
     recovery_of: Path | None = None,
@@ -99,36 +137,22 @@ def save(
     Events that exist nowhere else (their source file is gone) are always kept. A recovery
     copy refers to the project it belongs to, ``recovery_of``, for the events stored there.
     """
-    from .export import summary
+    return write(draft(exp, path, embed, recovery_of), progress)
 
-    path = Path(path).with_suffix(".ffproj").absolute()
-    state = {
-        "app_version": __version__,
-        "settings": exp.settings.to_dict(),
-        "log": getattr(exp, "log", []),
-        "recovery_of": str(recovery_of or ""),
-        "sets": [_set_state(e, path.parent) for e in exp.sets],
-        "order": {
-            "by": list(getattr(exp, "by", ())),
-            "hand": getattr(exp, "hand", []),
-            "group": getattr(exp, "group", ""),
-        },
-    }
+
+def write(d: Draft, progress: Progress = no_progress) -> Path:
+    path, keep = d.path, d.keep
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    whole = {id(f.events) for f in exp.all_files() if not f.red_range}  # red levels share the events
-    keep = [f for f in exp.all_files() if f.events and (embed or not f.path.exists())
-            and not (f.red_range and id(f.events) in whole)]  # fmt: skip
-    if recovery_of:
-        stored = _embedded(recovery_of)
+    if d.recovery_of:
+        stored = _embedded(d.recovery_of)
         keep = [f for f in keep if f.uid not in stored]
     try:
         with h5py.File(tmp, "w") as h, _previous(path) as old:
             h.attrs["format"], h.attrs["version"] = FORMAT, VERSION
-            h["state"] = json.dumps(state, allow_nan=False)
-            header, rows = summary(exp, exp.constructs)
+            h["state"] = d.state
             text = h5py.string_dtype()
-            for k, name in enumerate(header):
-                col = [r[k] for r in rows]
+            for k, name in enumerate(d.header):
+                col = [r[k] for r in d.rows]
                 is_text = any(isinstance(v, str) for v in col)
                 h.create_dataset(
                     f"results/{name.replace('/', '_')}", data=col, dtype=text if is_text else "f8"
@@ -212,14 +236,14 @@ def _read_events(path: Path, uid: str, settings: Settings) -> Events:
         dtype = np.result_type(*(g[r].dtype for r in roles))
         content = str(g.attrs["content"])
         big = n * len(roles) * dtype.itemsize > settings.storage.cache_above_mb * 1e6
-        target = cache_dir() / f"project-{content}.npy"
+        target, in_memory = cache_dir() / f"project-{content}.npy", False
         data = None
         if big and target.exists():
             with contextlib.suppress(OSError, ValueError):
                 data = np.load(target, mmap_mode="r")
                 data = data if data.shape == (len(roles), n) else None
         if data is None:
-            tmp, out = target.with_suffix(f".{uuid.uuid4().hex}.part"), None
+            tmp, out = target.with_name(f"{uuid.uuid4().hex[:12]}.part"), None  # short: Windows limits paths
             if big:
                 with contextlib.suppress(OSError):
                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -238,13 +262,35 @@ def _read_events(path: Path, uid: str, settings: Settings) -> Events:
                 data = np.load(target, mmap_mode="r")
             else:
                 data.flags.writeable = False
-        return Events(
+                in_memory = big
+        e = Events(
             {r: data[k] for k, r in enumerate(roles)},
             json.loads(g.attrs["names"]),
             json.loads(g.attrs["info"]),
             bool(g.attrs["pregated"]),
             content,
         )
+        if in_memory:
+            e.info["memory"] = str(data.nbytes)  # belongs on disk
+        return e
+
+
+def _embedded_events(path: Path, rec: dict, settings: Settings) -> Events:
+    """Events stored in a project cannot change by themselves, so their fingerprints are not made again."""
+    e = _read_events(path, rec["uid"], settings)
+    e._prints = {r: p for r, p in (rec.get("fingerprints") or {}).items() if r in e}
+    _ = e.prints  # those of an older project are made now, on a worker thread
+    return e
+
+
+def _channels(rec: dict, block: dict) -> dict[str, str] | None:
+    """Channels a file was analysed with. Version 1.9 and older noted them with the fits only."""
+    if names := rec.get("channels"):
+        return names
+    for r in (rec, *block["files"]):
+        if names := (r.get("fit") or {}).get("record", {}).get("channels"):
+            return names
+    return None
 
 
 def _fit(d: dict) -> FitResult:
@@ -288,6 +334,9 @@ def load(path: str | Path, user: Settings | None = None, say=None, progress: Pro
     except OSError as e:
         raise ProjectError(f"{path.name} cannot be opened: {e}") from e
     settings = Settings.from_dict(state["settings"])
+    if "auto_max" not in state["settings"].get("mask", {}):
+        settings.mask.auto_max = False  # projects of earlier versions keep the limits they were made with
+    settings.fit = FitSettings.from_saved(state["settings"].get("fit") or {})  # and their weights
     if user:
         settings.plot, settings.storage = user.plot, user.storage
     study = Study(settings, say)
@@ -304,11 +353,11 @@ def load(path: str | Path, user: Settings | None = None, say=None, progress: Pro
         if rec.get("red_range") and (item[0], rec["path"]) in whole:
             return None
         if rec["uid"] in embedded:
-            return _read_events(path, rec["uid"], settings)
+            return _embedded_events(path, rec, settings)
         if rec["uid"] in in_origin:
-            return _read_events(origin, rec["uid"], settings)
+            return _embedded_events(origin, rec, settings)
         src = locate(rec, path.parent)
-        return study.active.read(src) if src else None
+        return study.active.read(src, _channels(rec, blocks[item[0]])) if src else None
 
     events: dict[int, Events | None] = {}
     for i, res in parallel(read, todo, progress, "Loading"):
@@ -316,6 +365,9 @@ def load(path: str | Path, user: Settings | None = None, say=None, progress: Pro
             study.say(f"Warning: {todo[i][1]['path']}: {res}")
             res = None
         events[i] = res
+    if size := sum(int(e.info.pop("memory", 0)) for e in events.values() if e):
+        study.say(f"Warning: the disk cache could not be written, so {size / 1e6:,.0f} MB of events are "
+                  f"kept in memory: {cache_dir()}")  # fmt: skip
     for i, (k, rec) in enumerate(todo):
         if rec.get("red_range"):
             events[i] = events[whole[k, rec["path"]]] if (k, rec["path"]) in whole else events[i]
@@ -324,6 +376,7 @@ def load(path: str | Path, user: Settings | None = None, say=None, progress: Pro
     for d in blocks:
         study.new_set(d.get("name", ""))
     study.active = study.sets[0]
+    changed: list[tuple[Experiment, DataFile]] = []
     for i, (k, rec) in enumerate(todo):
         e, exp = events[i], study.sets[k]
         if e is None:
@@ -339,8 +392,11 @@ def load(path: str | Path, user: Settings | None = None, say=None, progress: Pro
             FitRegion(*(gating.as_polygon(rec["region"][k]) for k in ("ea", "ed"))),
             rec["fit_signature"], rec["uid"],
             red_range=tuple(rec["red_range"]) if rec.get("red_range") else None, tag=rec.get("tag", ""),
-            labels=dict(rec.get("labels", {})),
+            labels=dict(rec.get("labels", {})), channels=dict(rec.get("channels") or {}),
+            prints=dict(rec.get("fingerprints") or {}),
         )  # fmt: skip
+        if e and (e.n != rec["n_events"] or exchanged(f.prints, e)):
+            changed.append((exp, f))
         exp.files[f.category].append(f)
     for _, res in parallel(study.sets[0].apply_gates, study.all_files(), no_progress, "Gating"):
         if isinstance(res, Exception):
@@ -353,6 +409,8 @@ def load(path: str | Path, user: Settings | None = None, say=None, progress: Pro
         if red := d.get("red"):
             exp.red_keep, exp.red_cut, exp.red_on = red["keep"], red["cut"], red["on"]
         samples.fill_in(exp.constructs)  # projects of earlier versions have no labels
+    for exp, f in changed:
+        exp.file_exchanged(f)
     order = state.get("order") or {}
     study.by, study.hand = tuple(order.get("by") or study.by), list(order.get("hand", []))
     study.set_group(order.get("group") or "")

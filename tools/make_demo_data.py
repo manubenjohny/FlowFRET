@@ -3,8 +3,7 @@
 Usage: python tools/make_demo_data.py FOLDER
 
 True values: Kd 8000 for the two Ven-A+Cer-B files and 40000 for the mutant,
-Emax 0.4, G 0.02, F 2.2, RA1 0.08, RD1 2.8. Each signal carries 3% noise, which
-makes the fitted Kd about 5% to 12% too low.
+Emax 0.4, G 0.02, F 2.2, RA1 0.08, RD1 2.8. Each signal carries 3% noise.
 """
 
 import sys

@@ -32,6 +32,7 @@ PLOT = QRectF(8, 38, 180, 104)
 YLIM = (-0.1, 0.8)
 CELLS = 20_000
 BATCH = 8
+OLD = "outdated"
 HEAD = 30  # height of the heading of a group
 FILTERS = (("all", "All"), ("fitted", "Fitted"), ("open", "Not fitted"))
 
@@ -85,7 +86,14 @@ class _Card(QStyledItemDelegate):
         p.translate(r.topLeft())
         m = p.fontMetrics()
         p.setPen(QColor(ink()))
-        name = m.elidedText(index.data(ROLE + 2), Qt.TextElideMode.ElideMiddle, SIZE.width() - 16)
+        room = SIZE.width() - 16
+        if index.data(ROLE + 6):
+            wide = m.horizontalAdvance(OLD)
+            p.setPen(QColor(color("muted")))
+            p.drawText(QPointF(8 + room - wide, 16), OLD)
+            p.setPen(QColor(ink()))
+            room -= wide + 6
+        name = m.elidedText(index.data(ROLE + 2), Qt.TextElideMode.ElideMiddle, room)
         p.drawText(QPointF(8, 16), name)
         fit = f.fit
         text = "not fitted"
@@ -96,21 +104,23 @@ class _Card(QStyledItemDelegate):
         p.drawText(QPointF(8, 32), text)
         if mark := range_text(fit):
             p.drawText(QPointF(SIZE.width() - 8 - m.horizontalAdvance(mark), 32), mark)
+        plot = PLOT
         if folder := index.data(ROLE + 4):
+            plot = PLOT.adjusted(0, 16, 0, 0)  # below the folder
             p.setPen(QColor(color("muted")))
             p.drawText(QPointF(8, 48), m.elidedText(folder, Qt.TextElideMode.ElideMiddle, SIZE.width() - 16))
         if picture is not None:
             pixels, curve = picture
-            p.drawPixmap(PLOT, pixels, QRectF(pixels.rect()))
+            p.drawPixmap(plot, pixels, QRectF(pixels.rect()))
             p.setPen(QPen(QColor(GRAY), 0.5))
-            zero = PLOT.bottom() + YLIM[0] / (YLIM[1] - YLIM[0]) * PLOT.height()
-            p.drawLine(QPointF(PLOT.left(), zero), QPointF(PLOT.right(), zero))
+            zero = plot.bottom() + YLIM[0] / (YLIM[1] - YLIM[0]) * plot.height()
+            p.drawLine(QPointF(plot.left(), zero), QPointF(plot.right(), zero))
             if curve is not None:
                 p.setPen(QPen(QColor(FIT), 2))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setClipRect(PLOT)
+                p.setClipRect(plot)
                 p.drawPolyline(QPolygonF([
-                    QPointF(PLOT.left() + a * PLOT.width(), PLOT.bottom() - b * PLOT.height())
+                    QPointF(plot.left() + a * plot.width(), plot.bottom() - b * plot.height())
                     for a, b in curve
                 ]))  # fmt: skip
         p.restore()
@@ -274,9 +284,11 @@ class Gallery(QWidget):
             it.setData(ROLE + 2, f.name[skip:])
             it.setData(ROLE + 4, sets[study.set_name(f)] if study.many and study.together else "")
             it.setData(ROLE + 3, "Kd")
+            it.setData(ROLE + 6, study.fit_outdated(f))
             value = f"Kd {readable(f.fit.kd)}" if f.fit.kd else "not fitted"
             it.setData(Qt.ItemDataRole.AccessibleTextRole, f"{study.label(f)}, {value}")
-            it.setToolTip(study.label(f))
+            old = "\nOutdated: fit again" if study.fit_outdated(f) else ""
+            it.setToolTip(study.label(f) + old)
             it.setSelected(f.uid in chosen)
             made = self._made.get(f.uid)
             if made:

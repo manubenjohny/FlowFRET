@@ -1,6 +1,7 @@
 """The window, driven the way a person would, on synthetic data."""
 
 import re
+import threading
 from dataclasses import asdict
 from pathlib import Path
 
@@ -13,12 +14,12 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QPushButton, QTextBrowser
 
 import synth
-from flowfret.core import export, link, overview, pipeline, project, render, samples
+from flowfret.core import example, export, link, overview, pipeline, project, render, samples
 from flowfret.core.experiment import Cancelled
 from flowfret.core.fitting import NONE_NOTE, FitResult
 from flowfret.core.settings import FigureSettings, Settings
 from flowfret.core.study import Study
-from flowfret.gui import dialogs, figure, fitting, forms, gating, jobs, main, plots, recovery, red
+from flowfret.gui import channels, dialogs, figure, fitting, forms, gating, jobs, main, plots, recovery, red
 from flowfret.gui.plots import Cloud, CloudPlot
 from flowfret.gui.tree import ROLE
 
@@ -603,8 +604,9 @@ def test_fit_window(ready, monkeypatch, qtbot):
     d.modes.button(2).click()
     assert d.held_table.isVisible() and d.mode == "Kd Only" and not d.vary.isVisible()
     d.sources.button(2).click()
-    d.balanced.setChecked(True)
-    assert d.options().kd_from == "both" and d.options().balanced_weights
+    assert d.options().weights == "brightness"
+    next(b for b in d.weights.buttons() if b.property("key") == "balanced").setChecked(True)
+    assert d.options().kd_from == "both" and d.options().weights == "balanced"
     seen = []
 
     def choose(s):
@@ -989,6 +991,7 @@ def test_a_second_folder_becomes_a_data_set(ready, data, monkeypatch):
 def test_work_is_recovered_after_a_crash(ready, monkeypatch, tmp_path, qtbot):
     ready.edit_calibration("rd1", 3.25)
     ready.keep_copy()
+    ready.recovery.wait()
     copy = ready.recovery.copy
     assert copy.exists() and recovery.left_behind() == []  # this window is still open
     ready.recovery.lock.unlock()  # what the end of the program does
@@ -997,6 +1000,7 @@ def test_work_is_recovered_after_a_crash(ready, monkeypatch, tmp_path, qtbot):
     qtbot.addWidget(other, before_close_func=lambda w: setattr(w, "unsaved", False))
     other.offer_recovery()
     assert other.exp.cal.rd1 == 3.25 and other.unsaved and other.path == ready.path
+    other.recovery.wait()
     assert not copy.exists() and other.recovery.copy.exists()
     other.unsaved = False
     other.close()
@@ -1264,3 +1268,128 @@ def test_findings_window(ready, qtbot):
     d.show_files.connect(ready._picked)
     d._show(guide.QUrl("files:0"))
     assert ready.selected() == [f]
+
+
+def test_unknown_channels_are_chosen_once(qtbot, window, monkeypatch, tmp_path):
+    names = ["FSC-A", "FSC-H", "SSC-A", "SSC-H", "Ch1", "Ch2", "Ch3", "Time"]  # YFP, CFP, FRET
+    write = synth.write_fcs
+    monkeypatch.setattr(example, "write_fcs", lambda p, _n, data, **k: write(p, names, data, **k))
+    synth.experiment(tmp_path / "a", n=3000)
+    asked = []
+
+    def choose(d):
+        asked.append([k.missing for k in d.kinds])
+        assert d.lists["CFP"].currentText() == "Choose…" and d.lists["FSCA"].currentData() == "FSC-A"
+        for role, name in (("CFP", "Ch2"), ("YFP", "Ch1"), ("FRET", "Ch3")):
+            d.lists[role].setCurrentIndex(d.lists[role].findData(name))
+
+    def load(d):  # as if Load was pressed
+        d.accept()
+        return QDialog.DialogCode.Accepted if d.result() else QDialog.DialogCode.Rejected
+
+    accept(monkeypatch, channels.ChannelDialog, choose)
+    monkeypatch.setattr(dialogs.LoadDialog, "exec", load)
+    assert window.scan(tmp_path / "a")
+    assert asked == [[["CFP", "YFP", "FRET"]]]
+    assert {f.events.names["CFP"] for f in window.study.all_files()} == {"Ch2"}
+    assert Settings.load().channels.by_cytometer["Synthetic"]["YFP"] == "Ch1"  # for the next start too
+    window.unsaved = False
+    window.new()
+    assert window.scan(tmp_path / "a") and len(asked) == 1
+
+
+def test_channels_of_loaded_files_can_change(ready, monkeypatch):
+    e = ready.exp
+    pipeline.fit_all(e, "Free Fit")
+    ready.changed("Fit")
+    before = e.constructs[0].events
+
+    def swap(d):
+        assert d.lists["CFP"].currentData() == "BV421-A"
+        d.lists["CFP"].setCurrentIndex(d.lists["CFP"].findData("BV510-A"))
+        d.lists["FRET"].setCurrentIndex(d.lists["FRET"].findData("BV421-A"))
+
+    accept(monkeypatch, channels.ChannelDialog, swap)
+    ready.choose_channels()
+    assert e.constructs[0].events.names["CFP"] == "BV510-A" and e.status["ra"] == "stale"
+    assert all(e.fit_outdated(f) for f in e.constructs)
+    ready.undo()
+    assert e.constructs[0].events is before and not any(e.fit_outdated(f) for f in e.constructs)
+
+
+def test_two_roles_cannot_share_a_channel(qtbot, ready, monkeypatch):
+    paths = [f.path for f in ready.study.all_files()]
+    d = channels.ChannelDialog(pipeline.cytometers(paths, ready.settings), ready.settings.channels)
+    qtbot.addWidget(d)
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: warned.append(a[-1]))
+    assert d.choices() == {}
+    d.lists["FRET"].setCurrentIndex(d.lists["CFP"].currentIndex())
+    d.accept()
+    assert "three different" in warned[0] and not d.result()
+
+
+def test_settings_forget_a_cytometer(qtbot):
+    s = Settings()
+    s.channels.by_cytometer["Mine"] = {"CFP": "A", "YFP": "B", "FRET": "C"}
+    d = forms.SettingsDialog(s)
+    qtbot.addWidget(d)
+    assert d.collect() == s
+    d.channels.forget.click()
+    assert d.collect().channels.by_cytometer == {}
+
+
+def test_cancel_in_the_red_window_takes_everything_back(window, monkeypatch, tmp_path):
+    synth.experiment(tmp_path / "a", n=3000, red=True)
+    accept(monkeypatch, dialogs.LoadDialog)
+    window.scan(tmp_path / "a")
+
+    pipeline.auto_gate_all(window.exp)
+    pipeline.calibrate(window.exp)
+    pipeline.fit_all(window.exp, "Free Fit")
+    window.changed("Fit")
+    window.unsaved = False
+    key, past = window.history.now.key, len(window.history.past)
+
+    def cancelled(d):
+        d.channel.setCurrentIndex(d.channel.findData(synth.RED))
+        d.choose()
+        assert window.exp.has_red()
+        return 0
+
+    monkeypatch.setattr(red.RedDialog, "exec", cancelled)
+    window.red_channel()
+    assert not window.exp.has_red() and window.history.now.key == key
+    assert len(window.history.past) == past and not window.history.future and not window.unsaved
+    assert not any(window.exp.fit_outdated(f) for f in window.exp.constructs)
+    assert "RED" not in window.settings.channels.explicit
+
+
+def test_outdated_results_are_marked(ready, qtbot):
+    f = ready.study.constructs[0]
+    f.fit_signature = "other data"
+    ready.changed("x")
+    g, o = ready.gallery, ready.overview
+    g.fill(ready.study)
+    o.fill(ready.study)
+    assert [it.data(ROLE + 6) for it in g._cards()] == [True] + [False] * (len(g._cards()) - 1)
+    assert not o.old_note.isHidden() and "Outdated" in o.describe(o.rows[0])
+    f.fit_signature = ready.study.signature(f)
+    o.fill(ready.study)
+    assert o.old_note.isHidden()
+
+
+def test_recovery_copy_is_written_in_the_background(ready, monkeypatch):
+    go, write = threading.Event(), project.write
+    monkeypatch.setattr(project, "write", lambda d: (go.wait(20), write(d)))
+    ready.edit_calibration("rd1", 3.25)
+    ready.keep_copy()
+    assert ready.recovery.busy and not ready.recovery.copy.exists()
+    ready.edit_calibration("rd1", 3.5)  # work goes on; the next round waits
+    ready.keep_copy()
+    go.set()
+    ready.recovery.wait()
+    assert project.load(ready.recovery.copy).sets[0].cal.rd1 == 3.25
+    ready.keep_copy()
+    ready.recovery.wait()
+    assert project.load(ready.recovery.copy).sets[0].cal.rd1 == 3.5

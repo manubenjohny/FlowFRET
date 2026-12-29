@@ -13,7 +13,7 @@ from ..core import overview
 from ..core.export import short
 from .arrange import Carry, Load, Place, menu_button
 from .controls import FlowLayout, Segment, toggle
-from .plots import ACCENT, ink, pretty, surface
+from .plots import ACCENT, GRAY, ink, pretty, surface
 from .theme import color
 
 ROW, LEAST = 26, 15  # height of a construct; the plot scrolls when there is less room
@@ -88,6 +88,8 @@ class Overview(QWidget):
         self.scroll.setWidget(self.plot)
         lay.addWidget(self.scroll, 1)
         self.carry = Carry(self.plot.viewport(), self.scroll, self._take, self._find, self._drop)
+        self.old_note = QLabel("Grey: outdated, fit again", objectName="muted")
+        lay.addWidget(self.old_note)
         self.empty = QLabel("Fit first: there is no Kd yet.", objectName="muted")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.empty, 1)
@@ -145,6 +147,8 @@ class Overview(QWidget):
         self.send.setEnabled(bool(rows))
         self.copy_button.setEnabled(bool(rows))
         self.empty.setVisible(not rows)
+        old = np.array([self.study.fit_outdated(r.file) for r in rows], bool)
+        self.old_note.setVisible(bool(old.any()))
         self.log.setEnabled(self._log_fits)
         item = self.plot.plotItem
         item.clear()
@@ -165,6 +169,7 @@ class Overview(QWidget):
                                                  brush=color("chosen"), pen=pg.mkPen(None)))  # fmt: skip
         v = np.where(limit, np.minimum(v, x1 if log else 0.985 * x1), v)
         self.x = np.where(np.isfinite(v), scaled(np.where(np.isfinite(v), v, 1)), scaled(x0))
+        tint = np.where(old, GRAY, ACCENT)
         pale = pg.mkColor(ACCENT)
         pale.setAlpha(80)
         if self.bars and self.line:
@@ -172,9 +177,10 @@ class Overview(QWidget):
                 ends = {"x0": [float(scaled(x0))], "x1": [float(scaled(middle))]}
                 item.addItem(pg.BarGraphItem(**ends, y=[at], height=0.62, pen=pg.mkPen(None), brush=pale))
         elif self.bars:
+            fill = [pale if m else c for m, c in zip(limit, tint, strict=True)]
             item.addItem(pg.BarGraphItem(x0=np.zeros(len(v)), y=y, height=0.36 if self.packed else 0.66,
                                          width=np.nan_to_num(v), pen=pg.mkPen(None),
-                                         brushes=[pale if m else ACCENT for m in limit]))  # fmt: skip
+                                         brushes=fill))  # fmt: skip
         ranged = np.isfinite(lo)
         line_color = ink() if self.bars and not self.line else ACCENT
         ends = np.column_stack([scaled(np.maximum(lo[ranged], x0)), scaled(hi[ranged])]).ravel()
@@ -186,8 +192,10 @@ class Overview(QWidget):
                 pens = [pg.mkPen(ink(), width=2) if c else pg.mkPen(surface()) for c in chosen[dots]]
             else:
                 pens = None
-            item.addItem(pg.ScatterPlotItem(scaled(v[dots]), y[dots], size=10 if self.line else
-                                            7 if self.packed else 9, brush=ACCENT, pen=pens))  # fmt: skip
+            item.addItem(pg.ScatterPlotItem(
+                scaled(v[dots]), y[dots], size=10 if self.line else 7 if self.packed else 9,
+                brush=[pg.mkBrush(c) for c in tint[dots]], pen=pens,
+            ))  # fmt: skip
         away = "t2" if self.what == "kd" else "t3"  # a triangle to the open side
         item.addItem(
             pg.ScatterPlotItem(
@@ -196,7 +204,7 @@ class Overview(QWidget):
                 symbol=away,
                 size=8 if self.packed == overview.COMPACT else 11,
                 brush=surface(),
-                pen=pg.mkPen(ACCENT, width=1.5),
+                pen=[pg.mkPen(c, width=1.5) for c in tint[limit]],
             )
         )
         for k, text in () if self.line else overview.missing(rows, y, self.what, self.packed):
@@ -327,6 +335,8 @@ class Overview(QWidget):
     def describe(self, r: overview.Value) -> str:
         name = "Kd" if self.what == "kd" else "Ka"
         file = self.study.label(r.file)
+        if self.study.fit_outdated(r.file):
+            file += "\nOutdated: fit again"
         if none := r.missing(self.what):
             return f"{file}\n{none[0].upper()}{none[1:]}"
         if r.limit:

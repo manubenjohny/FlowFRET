@@ -42,16 +42,17 @@ _scans: dict[tuple, Scan] = {}
 
 def scan(e: Experiment, f: DataFile) -> Scan:
     gates = tuple(None if g is None else g.tobytes() for g in f.gates)
-    key = (f.events.uid, gates, e.settings.mask.floor, e.settings.mask.saturation)
+    top = {c: e.channel_max(c) for c in FLUORESCENCE}
+    low = {c: e.channel_min(c) for c in FLUORESCENCE}
+    key = (f.events.uid, gates, *top.values(), *low.values())
     if key in _scans:
         return _scans[key]
     step = f.n_events // SAMPLE + 1
     keep = slice(None) if f.mask is None else f.mask[::step]
     col = {c: np.asarray(f.events[c][::step][keep], float) for c in FLUORESCENCE}
-    floor, top = e.settings.mask.floor, e.settings.mask.saturation
     size = max(col["CFP"].size, 1)
-    bright = int(((col["CFP"] > floor) & (col["YFP"] > floor)).sum()) * step
-    saturated = {c: float((v >= top).sum() / size) for c, v in col.items()}
+    bright = int(((col["CFP"] > low["CFP"]) & (col["YFP"] > low["YFP"])).sum()) * step
+    saturated = {c: float((v >= top[c]).sum() / size) for c, v in col.items()}
     drift = 0.0
     if "FSCH" in f.events and size >= 2000 and not f.events.pregated:
         v = np.asarray(f.events["FSCH"][::step][keep], float)
@@ -99,6 +100,7 @@ def _detectors(study) -> list[Finding]:
     out, typical = [], {}
     for e in study.sets:
         seen: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+        other: dict[tuple, dict[str, list]] = defaultdict(lambda: defaultdict(list))
         dates = defaultdict(list)
         for f in e.all_files():
             if not f.events or f.red_range:
@@ -106,6 +108,10 @@ def _detectors(study) -> list[Finding]:
             for c in FLUORESCENCE:
                 if v := f.events.info.get(f"voltage {c}"):
                     seen[c][_plain(v)].append(f)
+                for what in ("gain", "range"):
+                    missing = "1" if what == "gain" else ""  # no gain noted means 1
+                    if v := f.events.info.get(f"{what} {c}", missing):
+                        other[c, what][_plain(v)].append(f)
             if d := f.events.info.get("date"):
                 dates[d].append(f)
         for c, by in seen.items():
@@ -124,6 +130,15 @@ def _detectors(study) -> list[Finding]:
                         e,
                     )
                 )
+        for (c, what), by in other.items():
+            if len(by) > 1:
+                usual = max(by, key=lambda v: len(by[v]))
+                odd = [f for v, fs in by.items() if v != usual for f in fs]
+                values = ", ".join(sorted(v for v in by if v != usual))
+                out.append(Finding("problem" if what == "gain" else "warning",
+                                   f"{c} {TOLD[what]} differs between files", f"{_names(odd)}: {values}, "
+                                   f"the others {usual}. One calibration cannot serve both.",
+                                   odd, e))  # fmt: skip
         if len(dates) > 1:
             usual = max(dates, key=lambda d: len(dates[d]))
             odd = [f for d, fs in dates.items() if d != usual for f in fs]
@@ -137,6 +152,9 @@ def _detectors(study) -> list[Finding]:
                                "donor signal, so it cannot be compared between these data sets. Ratios in "
                                "one data set can."))  # fmt: skip
     return out
+
+
+TOLD = {"gain": "gain", "range": "detector range"}
 
 
 def _plain(v: str) -> str:
@@ -227,6 +245,12 @@ def _twins(study) -> list[Finding]:
 def run(study: Study | Experiment) -> list[Finding]:
     """All findings, the most serious first."""
     out = _detectors(study) + _twins(study)
+    if files := [f for f in study.all_files() if f.exchanged]:
+        out.append(Finding(
+            "problem", "Files changed since the analysis",
+            f"{_names(files)}: the file holds other values than when the project was saved. "
+            "Calibrate and fit again, or put the original file back and reopen the project.", files,
+        ))  # fmt: skip
     for e in study.sets:
         for f in _controls(e) + _cells(e):
             f.data_set = e

@@ -17,8 +17,9 @@ from . import gating, legacy, naming, store
 from .fitting import FitResult
 from .fret import RED_FIELDS, Calibration, Cells, FitRegion, MaskLimits, compute, count, red_signal
 from .naming import ACCEPTOR, BACKGROUND, CATEGORIES, CONSTRUCTS, DIMERS, DONOR, RED_ONLY, SPURIOUS
-from .settings import Settings
+from .settings import MAX_18_BIT, Settings
 
+FEW_BRIGHT = 30  # with fewer cells above the brightness cutoff of a fit, all cells are used
 STEPS = ("background", "red", "ra", "rd", "dimers", "spurious")
 STEP_CATEGORY = dict(zip(STEPS, (BACKGROUND, RED_ONLY, ACCEPTOR, DONOR, DIMERS, SPURIOUS), strict=True))
 # Steps whose result goes into a later step
@@ -64,6 +65,9 @@ class DataFile:
     red_range: tuple | None = None  # (low, high) of a red level; None on a side = open
     tag: str = ""  # tells a red level from the file it was taken from
     labels: dict[str, str] = field(default_factory=dict)  # construct, treatment, time, ...
+    channels: dict[str, str] = field(default_factory=dict)  # as saved, for a file that cannot be found
+    prints: dict[str, str] = field(default_factory=dict)  # the same for the fingerprints of its values
+    exchanged: bool = False  # the source file holds other values than when the project was saved
 
     @property
     def name(self) -> str:
@@ -76,6 +80,11 @@ class DataFile:
     @property
     def n_gated(self) -> int:
         return self.n_events if self.mask is None else int(np.count_nonzero(self.mask))
+
+
+def _of_18_bit(ends: list[float]) -> float:
+    """How far detectors go, as a share of 262,144. Some files give 262,143 for the same."""
+    return round(min(ends) / 2**18, 4)
 
 
 class Experiment:
@@ -121,12 +130,15 @@ class Experiment:
     def label(self, f: DataFile) -> str:
         return f.name
 
-    def read(self, path: Path) -> store.Events:
+    def read(self, path: Path, names: dict[str, str] | None = None) -> store.Events:
         if path.suffix.lower() == ".ffa":
-            return legacy.load_ffa(path)
-        events, warnings = store.load_fcs(path, self.settings)
+            events = legacy.load_ffa(path)
+            _ = events.prints
+            return events
+        events, warnings = store.load_fcs(path, self.settings, names=names)
         for w in warnings:
             self.say(f"Warning: {path.name}: {w}")
+        _ = events.prints  # made here, on a worker thread, and not when saving
         return events
 
     def add(
@@ -156,6 +168,8 @@ class Experiment:
             self.files[f.category].append(f)
         for cat in {f.category for f in new}:
             self.touch(cat)
+        if new and not self.limits_manual:
+            self.reset_limits()  # the files say where their detectors end
         return new
 
     def remove(self, files: Iterable[DataFile]) -> None:
@@ -202,12 +216,31 @@ class Experiment:
         """Channel limits from the settings and the background cutoffs."""
         s, c = self.settings.mask, self.cal
         self.limits = MaskLimits(
-            max(s.floor, c.cut_cfp), s.saturation,
-            max(s.floor, c.cut_yfp), s.saturation,
-            max(s.floor, c.cut_fret), s.saturation,
+            max(self.channel_min("CFP"), c.cut_cfp), self.channel_max("CFP"),
+            max(self.channel_min("YFP"), c.cut_yfp), self.channel_max("YFP"),
+            max(self.channel_min("FRET"), c.cut_fret), self.channel_max("FRET"),
             s.nd_na_max, s.na_nd_max,
         )  # fmt: skip
         self.limits_manual = False
+
+    def _told(self, what: str) -> list[float]:
+        """A number that the files give for one channel."""
+        return [float(v) for f in self.all_files() if f.events and (v := f.events.info.get(what))]
+
+    def channel_max(self, channel: str) -> float:
+        """Above it cells count as saturated: a little below the end of the detector."""
+        s = self.settings.mask
+        if not s.auto_max:
+            return s.saturation
+        if ends := self._told(f"range {channel}"):
+            return _of_18_bit(ends) * MAX_18_BIT
+        return max([s.saturation, *self._told(f"seen {channel}")])  # nothing looks saturated
+
+    def channel_min(self, channel: str) -> float:
+        """The general floor. It is meant for 18 bits and shrinks for shorter detectors."""
+        s = self.settings.mask
+        ends = self._told(f"range {channel}") if s.auto_max else []
+        return s.floor * min(1.0, _of_18_bit(ends)) if ends else s.floor
 
     def cells(self, f: DataFile, region: bool = True, limit: int | None = None) -> Cells:
         """Cells of a file with their FRET values; an even sample of about ``limit``."""
@@ -256,6 +289,20 @@ class Experiment:
         for _ in parallel(self.n_cells, self.constructs, no_progress, "Counting"):
             pass
 
+    def dim_cutoff(self) -> float:
+        """N_D and N_A a cell needs for a fit. Below, a small error of the background shifts E of
+        all cells the same way, which no weighting by scatter can see."""
+        o, c = self.settings.fit, self.cal
+        if o.weights != "brightness" or not (o.dim_error > 0 and c.f > 0):
+            return 0.0
+        return max(c.cut_fret, 0.0) / c.f / o.dim_error
+
+    def fit_cells(self, f: DataFile, limit: int | None = None) -> Cells:
+        """The cells a fit uses. All of them if hardly any is bright enough."""
+        c, least = self.cells(f, limit=limit), self.dim_cutoff()
+        bright = (c.nd > least) & (c.na > least)
+        return c.take(bright) if least and np.count_nonzero(bright) >= FEW_BRIGHT else c
+
     def signature(self, f: DataFile) -> str:
         """Fingerprint of everything upstream of a fit, to spot outdated results."""
         cal = asdict(self.cal)
@@ -295,6 +342,14 @@ class Experiment:
         for step, cat in STEP_CATEGORY.items():
             if cat == category:
                 self._stale((step, *LATER[step]))
+
+    def file_exchanged(self, f: DataFile) -> None:
+        """The source file has other content than before: what was made from it is outdated."""
+        f.exchanged = True
+        f.fit_signature = f.fit_signature and "other data"
+        self.touch(f.category)
+        self.say(f"Warning: {f.path.name} has changed since it was analysed. Results made with it are "
+                 "outdated; the old values are kept until you calibrate and fit again.")  # fmt: skip
 
     def _stale(self, steps: Iterable[str]) -> None:
         for s in steps:

@@ -18,7 +18,8 @@ label is also a column of the results.
 
 Without embedded events the project refers to the FCS files by absolute path and by path
 relative to the project. A project folder moved as a whole keeps working. When an FCS file
-cannot be found, its gates and results stay in the project. **File > Save project with
+cannot be found, its gates and results stay in the project. For each file `channels` notes which detector played which role, and `fingerprints` holds a checksum of the
+values of each role. If a file has other values when the project is opened, its results are marked as outdated. **File > Save project with
 events** stores the events as well. Only the channels in use are stored, so keep the
 original FCS files.
 

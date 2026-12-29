@@ -43,10 +43,9 @@ def background(exp: Experiment) -> None:
         exp.cal = replace(exp.cal, bg_red=bg, cut_red=float(prctile(v, s.cutoff_percentile)) - bg)
         exp.say(f"Background: red {bg:.4g}, cutoff {exp.cal.cut_red:.4g}")
     exp.cal = replace(exp.cal, **out)
-    floor = exp.settings.mask.floor
     if not exp.limits_manual:
         for ch in ("cfp", "yfp", "fret"):
-            setattr(exp.limits, f"{ch}_min", max(floor, out[f"cut_{ch}"]))
+            setattr(exp.limits, f"{ch}_min", max(exp.channel_min(ch.upper()), out[f"cut_{ch}"]))
     exp.finish("background")
     exp.say(
         "Background: CFP {bg_cfp:.4g}, YFP {bg_yfp:.4g}, FRET {bg_fret:.4g}; "
@@ -99,11 +98,12 @@ def ratio(exp: Experiment, x, y, classic, x_min, x_max, y_max, name) -> float:
 
 def _leak(exp: Experiment, files, x_channel: str, y_channel: str) -> tuple[float, int]:
     """Signal in one channel per unit of another, from bright cells of a control."""
-    cal, limit = exp.cal, exp.settings.mask
+    cal = exp.cal
     bg = {"CFP": cal.bg_cfp, "YFP": cal.bg_yfp, "FRET": cal.bg_fret, "RED": cal.bg_red}
     cut = {"CFP": cal.cut_cfp, "YFP": cal.cut_yfp, "RED": cal.cut_red}
     x, y = (np.concatenate([exp.gated(f, ch) for f in files]) - bg[ch] for ch in (x_channel, y_channel))
-    ok = (x > max(limit.floor, cut[x_channel])) & (x < 0.8 * limit.saturation) & (y < 0.8 * limit.saturation)
+    ok = x > max(exp.channel_min(x_channel), cut[x_channel])
+    ok &= (x < 0.8 * exp.channel_max(x_channel)) & (y < 0.8 * exp.channel_max(y_channel))
     n = int(ok.sum())
     if n < 20:
         return np.nan, n

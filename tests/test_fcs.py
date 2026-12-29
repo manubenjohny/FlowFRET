@@ -3,7 +3,7 @@ import pytest
 
 from flowfret.core.fcs import FCSError, map_channels, open_fcs
 from flowfret.core.settings import ChannelSettings, Settings
-from flowfret.core.store import load_fcs, prune_cache
+from flowfret.core.store import detector_top, load_fcs, prune_cache
 from synth import NAMES, write_fcs
 
 
@@ -92,3 +92,57 @@ def test_disk_cache_gives_the_same_events(tmp_path, values):
     np.testing.assert_array_equal(again["CFP"], values[::-1, 5])
     del cached, again
     assert prune_cache(0) > 0
+
+
+SCATTER = ["FSC-A", "FSC-H", "SSC-A", "SSC-H"]
+
+
+@pytest.mark.parametrize("names, extra, want", [
+    # Height before area, as some programs write them
+    (["FITC-H", "FITC-A", "BV421-H", "BV421-A", "BV510-H", "BV510-A"], {}, ("BV421-A", "FITC-A", "BV510-A")),
+    (["405-450/50-A", "405-530/30-A", "488-530/30-A"], {}, ("405-450/50-A", "488-530/30-A", "405-530/30-A")),
+    (["V450/50-A", "V525/50-A", "B525/40-A"], {}, ("V450/50-A", "B525/40-A", "V525/50-A")),
+    # Only the keywords for laser and filter tell
+    (["Ch1-A", "Ch2-A", "Ch3-A"], {"$P5L": 405, "$P5F": "450/45", "$P6L": 405, "$P6F": "525/40", "$P7L": 488,
+                                   "$P7F": "525/40"}, ("Ch1-A", "Ch3-A", "Ch2-A")),
+    (["my CFP", "my YFP", "CFP-YFP FRET"], {}, ("my CFP", "my YFP", "CFP-YFP FRET")),
+    (["PB450-A", "KO525-A", "FITC-A"], {}, ("PB450-A", "FITC-A", "KO525-A")),
+    (["Ch1-A", "Ch2-A", "Ch3-A"], {}, (None, None, None)),
+])  # fmt: skip
+def test_channels_of_other_cytometers(tmp_path, names, extra, want):
+    names = [*SCATTER, *names]
+    f = open_fcs(write_fcs(tmp_path / "a.fcs", names, np.ones((50, len(names))), extra=extra))
+    s = ChannelSettings()
+    found = {r: f.channels[i].name for r, i in map_channels(f.channels, s.tokens, s.explicit).items()}
+    assert tuple(found.get(r) for r in ("CFP", "YFP", "FRET")) == want
+    assert [found[r] for r in ("FSCA", "FSCH", "SSCA", "SSCH")] == SCATTER
+
+
+def test_scatter_with_other_names(tmp_path):
+    names = ["FS 488/10-H", "FS 488/10-A", "SS 488/10-H", "SS 488/10-A"]
+    f = open_fcs(write_fcs(tmp_path / "a.fcs", names, np.ones((5, 4))))
+    s = ChannelSettings()
+    assert map_channels(f.channels, s.tokens, {}) == {"FSCA": 1, "FSCH": 0, "SSCA": 3, "SSCH": 2}
+
+
+def test_choice_for_a_cytometer_wins(tmp_path, values):
+    path = write_fcs(tmp_path / "a.fcs", NAMES, values, extra={"$CYT": "Mine"})
+    s = Settings()
+    s.channels.explicit = {"CFP": "BV421-A"}
+    s.channels.by_cytometer["Mine"] = {"CFP": "BV510-A", "YFP": "FITC-A", "FRET": "BV421-A", "SSCA": ""}
+    names = load_fcs(path, s)[0].names
+    assert (names["CFP"], names["FRET"], "SSCA" in names) == ("BV510-A", "BV421-A", False)
+    s.channels.by_cytometer["Mine"]["CFP"] = "Gone-A"  # another set of detectors: the usual rules
+    assert load_fcs(path, s)[0].names["CFP"] == "BV421-A"
+    assert Settings.from_dict(s.to_dict()) == s
+
+
+def test_top_of_a_detector():
+    rng = np.random.default_rng(1)
+    v = rng.lognormal(8, 1, 50_000).astype("f4")
+    assert detector_top(v, 262144) == ("range", 262144) and detector_top(v, 2**24) == ("range", 2**24)
+    assert detector_top(v, 1024)[0] == detector_top(v, 0)[0] == "seen"  # a range that cannot be true
+    assert detector_top(np.minimum(v, 20000), 2**32) == ("range", 20000)  # saturated below the stated end
+    assert detector_top(np.minimum(v, 262143), 262144) == ("range", 262144)
+    blank = rng.poisson(5, 50_000).astype("f4")
+    assert detector_top(blank, 1024) == ("range", 1024) and detector_top(blank[:0], 1024) == ("range", 1024)

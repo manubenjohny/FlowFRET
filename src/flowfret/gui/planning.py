@@ -212,7 +212,7 @@ class PlannerDialog(QDialog):
         def work(progress):
             noise = planner.typical_noise()
             if f is not None:
-                noise = planner.noise_of(self.study.cells(f, limit=o.max_cells), f.fit, f.name)
+                noise = planner.noise_of(self.study.owner(f).fit_cells(f, o.max_cells), f.fit, f.name)
             return planner.plan(noise, kd, emax, COUNTS, BRIGHTER, o, progress=progress)
 
         try:

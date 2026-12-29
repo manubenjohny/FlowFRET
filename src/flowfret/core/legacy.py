@@ -8,8 +8,8 @@ import numpy as np
 from scipy.io import loadmat
 
 from .fret import Calibration, MaskLimits
-from .settings import Settings
-from .store import REQUIRED, Events
+from .settings import MAX_18_BIT, REQUIRED, Settings
+from .store import Events
 
 
 class LegacyError(ValueError):
@@ -116,6 +116,7 @@ def load_settings(path: str | Path) -> Settings:
     s = Settings()
     s.mask.floor = _num(sec("Mask"), "GlobalFloor", s.mask.floor)
     s.mask.saturation = _num(sec("Mask"), "SaturationCap", s.mask.saturation)
+    s.mask.auto_max = s.mask.saturation == MAX_18_BIT
     s.mask.nd_na_max = _num(sec("Mask"), "NDNAmax", s.mask.nd_na_max)
     s.mask.na_nd_max = _num(sec("Mask"), "NANDmax", s.mask.na_nd_max)
     f = sec("Fit")
@@ -124,7 +125,7 @@ def load_settings(path: str | Path) -> Settings:
     s.fit.emax_percentile = _num(f, "EmaxTopPercentile", s.fit.emax_percentile)
     s.fit.kd_from = "both" if _num(f, "JointKd") else "ed"
     s.fit.log_kd = bool(_num(f, "LogKd"))
-    s.fit.balanced_weights = bool(_num(f, "BalancedWeights"))
+    s.fit.weights = "balanced" if _num(f, "BalancedWeights") else "density"
     s.fit.clean_cells = bool(_num(f, "CleanCells"))
     s.fit.e_min = _num(f, "EWindowLo", s.fit.e_min)
     s.fit.e_max = _num(f, "EWindowHi", s.fit.e_max)

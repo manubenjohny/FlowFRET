@@ -111,7 +111,10 @@ data with known answers. With your own files:
    95% range. Limits typed on a plot stay for the files you look at next; **Auto** returns to automatic ones.
 6. Save the project and export figures or tables.
 
-If the channels are not found, open **Settings > Channels** and choose them once.
+FlowFRET finds the channels by their names, or by laser and filter if the file gives them. The window that
+lists the files shows what it found, and **Change channels** there lets you choose others. The choice is kept
+for that cytometer. **Tools > Channels** changes the files that are loaded. The upper brightness limit follows
+the range of the detectors in the file.
 
 ## Command line
 
@@ -130,6 +133,11 @@ On Windows the command-line program is `flowfret-cli.exe`, in the folder of Flow
 - [Adapting FlowFRET](docs/adapting.md): settings, profiles, plugins
 - [Project file format](docs/file-format.md)
 - [Development](docs/development.md): tests, comparison with MATLAB, building the programs
+
+## Citing and contributing
+
+[CITATION.cff](CITATION.cff) holds the reference, which GitHub shows under *Cite this repository*. How to report a
+problem or change the program is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

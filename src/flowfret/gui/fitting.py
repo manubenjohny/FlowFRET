@@ -30,7 +30,7 @@ from ..core.fitting import EMAX_ONLY, FREE, KD_ONLY, TOGETHER, FitError
 from ..core.plateaus import Plateaus, plateau_range, shared_plateaus
 from ..core.study import Study
 from .controls import choice
-from .forms import button_box, read_only
+from .forms import WEIGHTS, button_box, read_only
 from .jobs import run_job
 from .plots import SymbolHeader, pretty, readable
 
@@ -190,13 +190,13 @@ class FitDialog(QDialog):
         lay.setSpacing(10)
         self.modes = self._choice(lay, "Fit", MODES, mode)
         self.sources = self._choice(lay, "Kd from", SOURCES, exp.settings.fit.kd_from)
-        self.balanced = QCheckBox("Every concentration counts equally")
-        self.balanced.setToolTip(
-            "Off: the many dim cells decide, as in the MATLAB program.\n"
-            "On: usually closer to the true Kd when few cells are bright."
-        )
-        self.balanced.setChecked(exp.settings.fit.balanced_weights)
-        lay.addWidget(self.balanced)
+        tips = {
+            "brightness": "Dim cells scatter more and count less. Closest to the true Kd in simulations.",
+            "density": "Where the plot is crowded, cells count most. Free fits then give too low a Kd.",
+            "balanced": "Every part of the concentration range counts the same.",
+        }
+        options = [(k, text, tips[k]) for k, text in WEIGHTS.items()]
+        self.weights = self._choice(lay, "Cells count", options, exp.settings.fit.weights)
         self.vary = QCheckBox("Let a file have its own plateau where its cells clearly show one")
         self.vary.setToolTip(
             "Off: every file gets the same plateau.\n"
@@ -251,7 +251,7 @@ class FitDialog(QDialog):
         return replace(
             self.exp.settings.fit,
             kd_from=self.sources.checkedButton().property("key"),
-            balanced_weights=self.balanced.isChecked(),
+            weights=self.weights.checkedButton().property("key"),
             plateaus_vary=self.vary.isChecked(),
         )
 

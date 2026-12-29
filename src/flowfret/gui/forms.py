@@ -78,10 +78,12 @@ FORM = {
         ("fit", "kd_from", "Kd comes from",
          "Can also be chosen in the fit window. Has no effect in Emax Only."),
         ("fit", "log_kd", "Fit log10 of Kd", "Keeps Kd positive; steadier over wide ranges."),
-        ("fit", "balanced_weights", "Balanced weights",
-         "Every concentration counts equally. Off: the densest cells dominate."),
+        ("fit", "weights", "Cells count", "Can also be chosen in the fit window."),
         ("fit", "clean_cells", "Clean cell selection",
-         "Needs ND and NA above 0 and E inside the window below. Off: needs E_D above 0."),
+         "Needs E_A and E_D inside the window below."),
+        ("fit", "dim_error", "Leave out dim cells: largest error of E",
+         "Cells where an error the size of the background cutoff would shift E by more than this. "
+         "Applies to weights by brightness; 0 = keep all."),
         ("fit", "e_min", "Lowest E in clean selection", ""),
         ("fit", "e_max", "Highest E in clean selection", ""),
         ("fit", "default_kd", "Starting Kd", ""),
@@ -100,7 +102,10 @@ FORM = {
         ("calibration", "trim_percent", "Background: trimmed percent", ""),
         ("calibration", "cutoff_percentile", "Background: cutoff percentile", ""),
         ("mask", "floor", "Lowest channel minimum", "Used when the background cutoff is lower."),
-        ("mask", "saturation", "Channel maximum", ""),
+        ("mask", "auto_max", "Channel maximum from the files",
+         "A little below the end of each detector, as the files give it: 250,000 on 18-bit cytometers."),
+        ("mask", "saturation", "Channel maximum otherwise",
+         "For files that give no usable range, or for all files if the box above is off."),
         ("mask", "nd_na_max", "Highest ND/NA", ""),
         ("mask", "na_nd_max", "Highest NA/ND", ""),
     ],
@@ -132,7 +137,13 @@ FORM = {
         ("storage", "cache_limit_gb", "Disk cache size (GB)", ""),
     ],
 }  # fmt: skip
+WEIGHTS = {
+    "brightness": "By brightness",
+    "density": "By density, as in MATLAB",
+    "balanced": "Every concentration equally",
+}
 CHOICES = {
+    "weights": WEIGHTS,
     "sort_mode": SORT_MODES,
     "kd_from": {"ed": "ED curve", "ea": "EA curve", "both": "Both curves together"},
     "method": {"valley": "valley", "classic": "classic"},
@@ -194,7 +205,8 @@ class ChannelTab(QWidget):
         note = QLabel(
             "A channel is found by the first of its words that occurs in the channel name "
             "(spaces, dashes and case do not matter). An exact name wins over the words. "
-            "Extra roles, for example a viability dye, can be used in gate plots."
+            "Extra roles, for example a viability dye, can be used in gate plots. "
+            "What is chosen under Tools > Channels is kept per cytometer and comes first."
         )
         note.setWordWrap(True)
         lay.addWidget(note)
@@ -215,9 +227,33 @@ class ChannelTab(QWidget):
             row.addWidget(b)
         row.addStretch()
         lay.addLayout(row)
+        row = QHBoxLayout()
+        self.known = QComboBox()
+        self.forget = QPushButton("Forget")
+        self.forget.setToolTip("Files of this cytometer are then found by the table above again")
+        self.forget.clicked.connect(self._forget)
+        self.known_title = QLabel("Chosen for")
+        row.addWidget(self.known_title)
+        row.addWidget(self.known, 1)
+        row.addWidget(self.forget)
+        lay.addLayout(row)
         self.show_settings(s)
 
+    def _forget(self) -> None:
+        self.by_cytometer.pop(self.known.currentData(), None)
+        self._show_known()
+
+    def _show_known(self) -> None:
+        self.known.clear()
+        for name, roles in self.by_cytometer.items():
+            text = ", ".join(f"{r} {roles[r]}" for r in ("CFP", "YFP", "FRET") if roles.get(r))
+            self.known.addItem(f"{name or 'Unnamed cytometer'}: {text}", name)
+        for w in (self.known_title, self.known, self.forget):
+            w.setVisible(bool(self.by_cytometer))
+
     def show_settings(self, s: Settings) -> None:
+        self.by_cytometer = copy.deepcopy(s.channels.by_cytometer)
+        self._show_known()
         self.table.setRowCount(0)
         roles = dict.fromkeys([*s.channels.tokens, *s.channels.explicit])
         for role in roles:
@@ -264,6 +300,7 @@ class ChannelTab(QWidget):
         if missing:
             raise ValueError(f"Channels: the role {', '.join(missing)} is needed.")
         s.channels.tokens, s.channels.explicit = tokens, explicit
+        s.channels.by_cytometer = copy.deepcopy(self.by_cytometer)
 
 
 class SettingsDialog(QDialog):

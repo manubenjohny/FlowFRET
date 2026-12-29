@@ -54,15 +54,15 @@ def values(study, files: Sequence[DataFile], what: str = "kd") -> list[Value]:
         name, group = f.name[skip:], heading(study, f)
         if sets:  # the heading does not tell the day
             name = f"{name} · {sets[study.set_name(f)]}"
-        end = (r.ci[0][0] if what == "kd" else r.ka_ci[1]) if r.kd > 0 and r.undetected else nan
-        if np.isfinite(end) and end > 0:
+        end = r.kd_above if what == "kd" else 1 / r.kd_above
+        if np.isfinite(end):
             out.append(Value(f, name, float(end), nan, nan, True, group))
         elif not (r.kd > 0 and np.isfinite(r.kd)) or r.undetected:
             out.append(Value(f, name, nan, nan, nan, group=group))
         elif what == "kd":
             out.append(Value(f, name, r.kd, *r.kd_range, group=group))
         else:
-            lo, hi = r.ka_total if np.isfinite(r.ka_total[0]) else r.ka_ci
+            lo, hi = r.ka_range
             known = np.isfinite([lo, hi]).all() and hi > lo
             lo, hi = (max(float(lo), 0.0), float(hi)) if known else (nan, nan)
             out.append(Value(f, name, r.ka, lo, hi, group=group))

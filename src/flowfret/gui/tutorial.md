@@ -14,7 +14,8 @@ goes through gating, calibration and fitting in one go; here we take the steps o
 
 Check the categories in the list and press **Load**. Files are sorted by their names:
 `Dimers_…` are the fused pairs, `Calib_…` the other controls, and everything else is a
-construct.
+construct. The line below the list shows which detectors are used. If one is wrong or missing on your
+cytometer, press **Change channels**; the choice is kept.
 
 With your own data, choose **File > Load folder**. If the folder holds one subfolder per day,
 every subfolder becomes a data set. You can also load the days one after the other.

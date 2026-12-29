@@ -38,10 +38,14 @@ def cache_dir() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "flowfret"
 
 
+MAX_18_BIT = 2.5e5  # what counts as saturated on a cytometer whose detectors end at 262,144
+
+
 @dataclass
 class MaskSettings:
     floor: float = 300.0  # channel minimum when the background cutoff is lower
-    saturation: float = 2.5e5  # channel maximum (18-bit cytometers)
+    auto_max: bool = True  # channel maximum from the range each file gives for its detectors
+    saturation: float = MAX_18_BIT  # channel maximum otherwise
     nd_na_max: float = 5.0
     na_nd_max: float = 5.0
 
@@ -56,11 +60,18 @@ class FitSettings:
     kd_from: str = "ed"  # curve that decides Kd: ed, ea or both
     plateaus_vary: bool = False  # shared plateau: a file may differ where its cells show it
     log_kd: bool = False
-    balanced_weights: bool = False
+    weights: str = "brightness"  # how much a cell counts: brightness, density or balanced
     clean_cells: bool = False
     max_cells: int = 200_000  # files with more cells are fitted on an even sample
+    # Leave out cells whose E an error as large as the background cutoff would shift by more than this
+    dim_error: float = 0.02
     e_min: float = -0.2
     e_max: float = 1.0
+
+    @classmethod
+    def from_saved(cls, data: dict[str, Any]) -> FitSettings:
+        """The settings a saved fit was made with, also by an earlier version."""
+        return merge_into(cls(weights=former_weights(data), dim_error=0.0), data)
 
 
 @dataclass
@@ -88,6 +99,10 @@ class GatingSettings:
     expand: float = 1.8
 
 
+WORDS_1_9 = {"CFP": ["pacificblue", "v450", "vl1", "bv421"], "FRET": ["amcyan", "v525", "vl2", "bv510"]}
+REQUIRED = ("CFP", "YFP", "FRET")  # channels without which there is no FRET
+
+
 @dataclass
 class ChannelSettings:
     # role -> substrings looked for in the cleaned, lower-case channel name.
@@ -98,13 +113,23 @@ class ChannelSettings:
             "FSCH": ["fsch"],
             "SSCA": ["ssca"],
             "SSCH": ["ssch"],
-            "CFP": ["pacificblue", "v450", "vl1", "bv421"],
+            "CFP": ["pacificblue", "v450", "vl1", "bv421", "pb450", "vioblue"],
             "YFP": ["fitc", "b530", "bl1"],
-            "FRET": ["amcyan", "v525", "vl2", "bv510"],
+            "FRET": ["amcyan", "v525", "vl2", "bv510", "ko525", "viogreen"],
         }
     )
     # role -> exact channel name; wins over the tokens when the file has it
     explicit: dict[str, str] = field(default_factory=dict)
+    # cytometer ($CYT) -> role -> channel name, as chosen in the channel window; "" = not used.
+    # It wins over both where the file has these channels.
+    by_cytometer: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def exact(self, cytometer: str, names) -> dict[str, str]:
+        """The exact channel names that hold for a file of this cytometer."""
+        kept = self.by_cytometer.get(cytometer, {})
+        if not kept or any(kept.get(r) not in names for r in REQUIRED):
+            return self.explicit
+        return self.explicit | {r: n for r, n in kept.items() if not n or n in names}
 
 
 @dataclass
@@ -180,6 +205,12 @@ class Settings:
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> Settings:
         s = merge_into(cls(), data or {})
+        mask = (data or {}).get("mask") or {}
+        if "auto_max" not in mask:  # before version 1.10; a value typed there stays in force
+            s.mask.auto_max = s.mask.saturation == MAX_18_BIT
+        for role, words in WORDS_1_9.items():  # settings saved with the former default words
+            if s.channels.tokens.get(role) == words:
+                s.channels.tokens[role] = ChannelSettings().tokens[role]
         fit = (data or {}).get("fit") or {}
         if fit.get("joint_kd") and "kd_from" not in fit:  # version 1.0
             s.fit.kd_from = "both"
@@ -204,6 +235,11 @@ class Settings:
             return cls.from_dict(json.loads(text))
         except (OSError, ValueError):
             return cls()
+
+
+def former_weights(fit: dict[str, Any]) -> str:
+    """Weights in fit settings of version 1.9 and older, which had one switch for them."""
+    return fit.get("weights") or ("balanced" if fit.get("balanced_weights") else "density")
 
 
 def merge_into(obj, data: dict[str, Any]):

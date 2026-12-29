@@ -19,6 +19,22 @@ one. The command line takes it with `--settings`.
 acceptor-excitation/acceptor-emission detector to YFP and the
 donor-excitation/acceptor-emission detector to FRET. The method is the same for any pair.
 
+**Other cytometers.** List-mode FCS 2.0 to 3.2 files with linear data can be read. For every role FlowFRET looks for
+
+1. what you chose under *Tools > Channels* for this cytometer (`$CYT`),
+2. the exact name in *Settings > Channels*,
+3. the words in *Settings > Channels*, in the name of the detector, then in its stain,
+4. a channel named after the protein, or with the right laser and filter in its name or in `$PnL` and `$PnF`.
+
+If donor, acceptor or FRET is still missing, a window asks for it. Of area, height and width, the area is taken.
+A project notes the channels of each file and opens with the same ones.
+
+*Channel maximum from the files* sets the upper limit to 95.4% of the range of each detector (`$PnR`), which is
+250,000 on an 18-bit cytometer. If many cells sit at one lower highest value, the detector ends there. A range that
+the values do not fit counts as missing, and the maximum typed below it is used, or the highest value in the
+files if that is larger. The range may differ between files of a data set; the smallest one counts then, and
+**Check** says so. Projects of version 1.9 and older keep the limits they were made with.
+
 **Additional gates.** Add a channel role such as `LIVE` with the name of its detector, then
 use it as an axis under *Gates > Gate plots*, for example `FSCH, SSCH; FSCA, FSCH; FSCA, LIVE`.
 

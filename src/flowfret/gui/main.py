@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
@@ -77,6 +78,7 @@ from ..core.naming import (
 from ..core.settings import FigureSettings, Settings, cache_dir, config_dir
 from ..core.study import Study
 from . import send
+from .channels import ChannelDialog
 from .controls import PlotBar, StartPage, choice, toggle
 from .dialogs import (
     GFDialog,
@@ -565,6 +567,7 @@ class MainWindow(QMainWindow):
         act(m, "Paste fit values", self.paste_fit, "Ctrl+Shift+V")
         m = bar.addMenu("&Tools")
         prefs = act(m, "Settings…", self.edit_settings, "Ctrl+,")
+        act(m, "Channels…", self.choose_channels, tip="Which detectors are donor, acceptor and FRET")
         act(m, "Clear disk cache", self.clear_cache)
         act(m, "Open settings folder", self.open_config)
         self.view_menu = m = bar.addMenu("&View")
@@ -665,6 +668,10 @@ class MainWindow(QMainWindow):
 
     def keep_copy(self) -> None:
         """A recovery copy of unsaved work, when something changed since the last one."""
+        if self.recovery.busy:
+            return  # the next round will do
+        if e := self.recovery.failure():
+            self.say(f"Warning: no recovery copy could be written: {e}")
         key = self.history.now.key
         if not self.unsaved or key == self._stored or not self.study.all_files():
             return
@@ -1130,7 +1137,7 @@ class MainWindow(QMainWindow):
         f = files[0]
         self.try_button.hide()
         self.trial_box.show()
-        self.trial_box.start(self.study.cells(f, limit=self.settings.plot.max_events), f.fit)
+        self.trial_box.start(self.study.owner(f).fit_cells(f, self.settings.plot.max_events), f.fit)
 
     def _draw_trial(self) -> None:
         files = self._plotted()
@@ -1212,8 +1219,40 @@ class MainWindow(QMainWindow):
         return self._ask_load(groups)
 
     def _ask_load(self, groups) -> bool:
+        self.know_cytometers()
         d = LoadDialog(groups, self.study, self)
-        return bool(d.exec() and d.selected()) and self._load(d.selected())
+        if not (d.exec() and d.selected()):
+            return False
+        self.keep_channels(d.channel_choices)
+        return self._load(d.selected())
+
+    def know_cytometers(self) -> None:
+        """A project also gets the channels chosen for cytometers it does not know."""
+        here = self.study.settings.channels.by_cytometer
+        self.study.settings.channels.by_cytometer = self.settings.channels.by_cytometer | here
+
+    def keep_channels(self, choices: dict[str, dict[str, str]]) -> None:
+        """Remember the channels chosen for cytometers, in this analysis and for later ones."""
+        for s in (self.study.settings, self.settings):
+            s.channels.by_cytometer = {**s.channels.by_cytometer, **deepcopy(choices)}
+        if choices:
+            self._save_settings()
+
+    def choose_channels(self) -> None:
+        """Other detectors for the files that are loaded; they are read again."""
+        files = [f for f in self.study.all_files() if f.events and f.path.suffix.lower() == ".fcs"]
+        used = {f.path: f.events.names for f in files}
+        kinds = pipeline.cytometers(used, self.study.settings, used)
+        if not kinds:
+            self.statusBar().showMessage("Load FCS files first.", 6000)
+            return
+        d = ChannelDialog(kinds, self.study.settings.channels, self)
+        if d.exec() and (choices := d.choices()):
+            self.keep_channels(choices)
+            mine = {p for k in kinds if k.name in choices for p in k.files}
+            again = [f for f in files if f.path in mine]
+            self.run("Channels", lambda p: pipeline.read_again(self.study, again, p) and None)
+            self.say("Channels changed: calibrate and fit again")
 
     def _load(self, plans) -> bool:
         """``plans``: (data set or None for a new one, its name, files with categories)."""
@@ -1599,8 +1638,16 @@ class MainWindow(QMainWindow):
     def red_channel(self) -> None:
         if not self.study.all_files():
             self.statusBar().showMessage("Load FCS files first.", 6000)
-        elif RedDialog(self).exec():
+            return
+        before, unsaved = self.history.now, self.unsaved
+        if RedDialog(self).exec():
             self.run("Red gate", lambda _p: None)
+        elif self.history.now is not before:  # Cancel also takes back the detector tried here
+            self.history.back_to(before)
+            self.settings = self.study.settings
+            run_job(self, "Red channel", lambda _p: self._count(self.study))
+            self.unsaved = unsaved
+            self.refresh_all()
 
     def split_red(self) -> None:
         files = [f for f in self.constructs_or_warn() if "RED" in f.events and not f.red_range]
@@ -2027,7 +2074,7 @@ class MainWindow(QMainWindow):
         if new.channels != old.channels and study.all_files():
             QMessageBox.information(
                 self, "Settings", "New channel names apply to files loaded from now on. "
-                "Load the present files again to use them there."
+                "Choose Tools > Channels to change the files that are loaded."
             )  # fmt: skip
         self.run("Settings", lambda _p: None)
 

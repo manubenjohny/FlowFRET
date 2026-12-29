@@ -3,15 +3,18 @@
 import csv
 import json
 import re
+import shutil
+from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
 from scipy.io import savemat
 
+import conftest
 import synth
 from flowfret import cli
-from flowfret.core import binding, export, legacy, pipeline, project, report
+from flowfret.core import binding, checks, example, export, legacy, pipeline, project, report, store
 from flowfret.core.fret import Calibration, FitRegion
 from flowfret.core.history import History
 from flowfret.core.settings import FigureSettings, Settings
@@ -427,3 +430,147 @@ def test_long_common_start_of_names_is_left_out():
     names = ["Ven-Long+Cer-Short-Drug_1", "Ven-Long+Cer-Short-None_1"]
     assert [n[export.shared_start(names) :] for n in names] == ["Drug_1", "None_1"]
     assert export.shared_start(["A-1", "A-2"]) == 0 and export.shared_start(names[:1]) == 0
+
+
+def scaled(folder, by: float, monkeypatch, **more):
+    """The same experiment on a cytometer whose detectors go further."""
+    write = synth.write_fcs
+
+    def wide(path, names, data, **kw):
+        size = np.where([n == "Time" for n in names], 1, by)
+        extra = {f"$P{i}R": int(262144 * by) for i in range(1, len(names) + 1)} | more
+        return write(path, names, data * size, extra=extra, **kw)
+
+    monkeypatch.setattr(example, "write_fcs", wide)
+    synth.experiment(folder, constructs={"Ven-A+Cer-B-1": 8000.0, "Ven-A+Cer-C-1": 30000.0})
+    return conftest.loaded(folder)
+
+
+@pytest.mark.parametrize("by", [1 / 4, 64])
+def test_limits_follow_the_detectors(tmp_path, monkeypatch, by):
+    sets = [scaled(tmp_path / str(k), k, monkeypatch) for k in (1, by)]
+    for e in sets:
+        pipeline.auto_gate_all(e)
+        pipeline.calibrate(e)
+        pipeline.fit_all(e, "Free Fit")
+    here, other = sets
+    assert here.limits.cfp_max == 250_000 and other.limits.cfp_max == pytest.approx(250_000 * by)
+    assert not [f for f in checks.run(other) if "saturated" in f.title]
+    for a, b in zip(here.constructs, other.constructs, strict=True):
+        assert other.n_cells(b) == pytest.approx(here.n_cells(a), rel=0.02)
+        assert b.fit.kd / by == pytest.approx(a.fit.kd, rel=0.05)
+
+
+def test_channel_maximum_by_hand(exp):
+    exp.settings.mask.auto_max = False
+    exp.settings.mask.saturation = 1e5
+    exp.reset_limits()
+    assert exp.limits.yfp_max == 1e5
+
+
+def test_settings_before_the_range_was_read():
+    old = Settings().to_dict()
+    del old["mask"]["auto_max"]
+    assert Settings.from_dict(old).mask.auto_max
+    old["mask"]["saturation"] = 1e6  # typed by hand, for example for a 20-bit cytometer
+    assert not Settings.from_dict(old).mask.auto_max
+
+
+def test_old_project_keeps_limits_and_channels(fitted, tmp_path):
+    path = project.save(fitted, tmp_path / "x")
+    with h5py.File(path, "r+") as h:
+        state = json.loads(h["state"].asstr()[()])
+        del state["settings"]["mask"]["auto_max"]
+        state["settings"]["channels"]["tokens"]["CFP"] = ["bv510"]  # must not decide again
+        for f in state["sets"][0]["files"]:
+            del f["channels"]
+        del h["state"]
+        h["state"] = json.dumps(state)
+    again = project.load(path)
+    assert not again.settings.mask.auto_max and again.sets[0].limits == fitted.limits
+    assert {f.events.names["CFP"] for f in again.all_files()} == {"BV421-A"}
+    assert not any(again.fit_outdated(f) for f in again.constructs)
+
+
+def test_other_gain_is_noticed(exp):
+    f = exp.constructs[0]
+    for g in exp.all_files()[::2]:  # a file without the keyword counts as 1
+        g.events.info["gain CFP"] = "1.0"
+    f.events.info["gain CFP"] = "2.0"
+    (found,) = [x for x in checks.run(exp) if "gain" in x.title]
+    assert found.level == "problem" and found.files == [f]
+
+
+def test_exchanged_files_are_noticed(data, tmp_path):
+    folder = tmp_path / "a"
+    shutil.copytree(data, folder)
+    e = conftest.loaded(folder)
+    pipeline.auto_gate_all(e)
+    pipeline.calibrate(e)
+    pipeline.fit_all(e, "Free Fit")
+    path = project.save(e, tmp_path / "x")
+    a, b = e.constructs[0], e.constructs[2]
+    kd = a.fit.kd
+    shutil.copy(b.path, a.path)  # as many events, other values
+    again = project.load(path)
+    f, *others = again.constructs
+    assert f.exchanged and again.fit_outdated(f) and f.fit.kd == pytest.approx(kd)
+    assert not any(again.fit_outdated(g) for g in others)
+    assert any("has changed since" in line for line in again.log)
+    assert [x.files for x in checks.run(again) if "changed" in x.title] == [[f]]
+    # It stays outdated after saving, until it is fitted again
+    third = project.load(project.save(again, path))
+    assert not third.constructs[0].exchanged and third.fit_outdated(third.constructs[0])
+    # A control: every step that needs it is outdated
+    donor = e.files["Donor"][0]
+    shutil.copy(b.path, donor.path)
+    status = project.load(path).sets[0].status
+    assert status["rd"] == status["dimers"] == "stale" and status["ra"] == "done"
+
+
+def test_moved_files_and_old_projects_are_not_suspected(fitted, data, tmp_path):
+    shutil.copytree(data, tmp_path / "a")
+    path = project.save(fitted, tmp_path / "a" / "x")
+    with h5py.File(path, "r+") as h:
+        state = json.loads(h["state"].asstr()[()])
+        for rec in state["sets"][0]["files"]:
+            rec["path"] = "Z:/gone/" + Path(rec["path"]).name  # found in the folder of the project
+        state["sets"][0]["files"][0].pop("fingerprints")
+        del h["state"]
+        h["state"] = json.dumps(state)
+    again = project.load(path)
+    assert all(f.events for f in again.all_files()) and not any(f.exchanged for f in again.all_files())
+    assert not any(again.fit_outdated(f) for f in again.constructs)
+
+
+def test_fingerprints_beside_the_cache(data, tmp_path):
+    s = Settings()
+    path = next(data.glob("Ven*.fcs"))
+    plain = store.load_fcs(path, s)[0].prints
+    s.storage.cache_above_mb = 0.0
+    assert store.load_fcs(path, s)[0].prints == plain and list((tmp_path / "cache").glob("*.json"))
+    assert store.load_fcs(path, s)[0].prints == plain  # read from beside the cache
+    store.prune_cache(0)
+    assert len(list((tmp_path / "cache").glob("*.json"))) == len(list((tmp_path / "cache").glob("*.npy")))
+
+
+def test_a_cache_that_cannot_be_written(fitted, tmp_path, monkeypatch):
+    path = project.save(fitted, tmp_path / "x", embed=True)
+    (tmp_path / "file").write_text("no folder")
+    monkeypatch.setenv("FLOWFRET_CACHE_DIR", str(tmp_path / "file" / "cache"))
+    user = Settings()
+    user.storage.cache_above_mb = 0.0
+    again = project.load(path, user)
+    np.testing.assert_array_equal(again.constructs[1].events["YFP"], fitted.constructs[1].events["YFP"])
+    assert sum("kept in memory" in line for line in again.log) == 1
+    events, warnings = store.load_fcs(fitted.constructs[0].path, user)
+    assert events.n and "kept in memory" in warnings[-1]
+
+
+def test_work_can_go_on_while_a_draft_is_written(fitted, tmp_path):
+    d = project.draft(fitted, tmp_path / "x")
+    kd = fitted.constructs[0].fit.kd
+    fitted.constructs[0].fit.kd = 1.0
+    fitted.remove(fitted.constructs[1:])
+    again = project.load(project.write(d))
+    assert len(again.constructs) > 1 and again.constructs[0].fit.kd == pytest.approx(kd)
